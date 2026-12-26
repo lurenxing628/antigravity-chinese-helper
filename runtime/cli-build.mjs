@@ -1,13 +1,18 @@
+import { execFile } from 'node:child_process';
+import { lstat, readdir, readFile, readlink, realpath, rm, stat } from 'node:fs/promises';
+import { basename, join, relative, resolve, sep } from 'node:path';
+import { promisify } from 'node:util';
 import { collectCliFlagDescriptions } from './cli-flag-usage.mjs';
 import { appendNativeResources, inspectNativeBinary, inspectNativeTextTail, parseBackendMetadata, prepareBackendMetadata, reserveBackendBudget } from './backend-metadata.mjs';
 import { deriveBackendLayout } from './backend-layout.mjs';
 import backendHook from './backend-hook.js';
 import { CliCompatibilityError } from './cli-compatibility.mjs';
 import { partitionCliDisplaySites } from './cli-code-space.mjs';
-import { collectCliLocalizationPatches, applyCliLocalizationPatches, collectCliDisplayLabels } from './cli-localization.mjs';
+import { collectCliLocalizationPatches, applyCliLocalizationPatches, collectCliDisplayLabels, createTranslator } from './cli-localization.mjs';
 import { collectCliStatusLocalizationPatches, applyCliStatusLocalizationPatches, collectCliUsageDisplayStrings, collectCliSummaryNounDisplayStrings } from './cli-status-localization.mjs';
 import { collectCliDisplayStrings, applyCliDisplayStrings, collectCliSettingsDisplayStrings, applyCliContentDisplayStrings } from './cli-display.mjs';
 import { collectNativeTitlePatch, applyNativeTitlePatch } from './native-title.mjs';
+import { NativeLocalizationError } from './native-strings.mjs';
 import { collectCliErrorDisplayStrings, collectCliNoticeDisplayStrings, applyCliNoticeDisplayStrings } from './cli-notice-localization.mjs';
 import { collectCliFeedbackDisplayStrings, collectCliUiLiterals, collectCliUnavailableMessageStrings } from './cli-ui-literals.mjs';
 import { collectCliFooterActionDisplayStrings, collectCliNavigationLocalization } from './cli-navigation-localization.mjs';
@@ -38,7 +43,7 @@ const lookupFeatures = [
   ['反馈选项', collectCliFeedbackDisplayStrings, applyCliContentDisplayStrings],
   ['底部导航', collectCliFooterActionDisplayStrings, applyCliContentDisplayStrings],
   ['插件说明', collectCliPluginDescriptionStrings, applyCliContentDisplayStrings],
-  ['子代理状态', collectCliSubagentStatusDisplayStrings, applyCliContentDisplayStrings],
+  ['子智能体状态', collectCliSubagentStatusDisplayStrings, applyCliContentDisplayStrings],
   ['协作群状态', collectCliSwarmStateDisplayStrings, applyCliContentDisplayStrings],
   ['内置技能与协作群说明', collectCliSkillAndSwarmDescriptionStrings, applyCliContentDisplayStrings],
   ['内置技能预览', collectCliBuiltinSkillPreviewStrings, applyCliContentDisplayStrings],
@@ -74,7 +79,7 @@ export function collectCliBuildPlan(original, dictionary, {contextOverridesEnabl
       if (plan.missing) missing.push(...plan.missing);
       return plan;
     } catch (error) {
-      if (!(error instanceof CliCompatibilityError)) throw error;
+      if (!(error instanceof CliCompatibilityError || error instanceof NativeLocalizationError)) throw error;
       unsupported.push({feature, details:[error.message]});
       return null;
     }
@@ -87,7 +92,9 @@ export function collectCliBuildPlan(original, dictionary, {contextOverridesEnabl
     if (collected.requireAllSites && skippedSites.length) return null;
     return plan.sites.length ? plan : null;
   }
-  const base = collect('命令和设置说明', collectCliLocalizationPatches) ?? {patches:[], missing:[]};
+  const translator = dictionary && typeof (dictionary.strings ?? dictionary) === 'object'
+    ? createTranslator(dictionary) : undefined;
+  const base = collect('命令和设置说明', collectCliLocalizationPatches, {translator}) ?? {patches:[], missing:[]};
   const status = collect('状态和提示', collectCliStatusLocalizationPatches, {codeSpace}) ??
     {imageBase:metadata.imageBase, patches:[], missing:[]};
   const literals = collect('界面固定文案', collectCliUiLiterals, status.patches);
@@ -97,7 +104,10 @@ export function collectCliBuildPlan(original, dictionary, {contextOverridesEnabl
   const title = collect('会话标题', () => collectNativeTitlePatch(original, metadata));
   const lookups = [];
   for (const [feature, collector, apply] of lookupFeatures) {
-    const plan = reachable(feature, collect(feature, collector));
+    const collected = collector === collectCliDisplayLabels
+      ? collect(feature, collector, {translator})
+      : collect(feature, collector);
+    const plan = reachable(feature, collected);
     if (plan?.entries.length) lookups.push({feature, plan, apply});
   }
   const originals = new Set();
@@ -170,4 +180,256 @@ export function buildLocalizedCli(original, translations, {mainTokens, contextOv
   }
   const layout = contextOverridesEnabled ? deriveBackendLayout(binary, prepareBackendMetadata(binary)) : null;
   return {binary, layout, localization:{...report, missing:report.missing.length}};
+}
+
+const exec = promisify(execFile);
+const cliVersionPattern = /^\d+\.\d+\.\d+(?:[-+][\w.-]+)?$/;
+export const DEFAULT_CLI_BUILD_RETENTION = 2;
+export const DEFAULT_ORPHAN_COPY_MAX_AGE_MS = 10 * 60_000;
+
+async function defaultListRunningArgs() {
+  const { stdout } = await exec('/bin/ps', ['-axo', 'args='], { timeout: 5000, maxBuffer: 4 * 1024 * 1024 });
+  return stdout.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+}
+
+function commandReferencesPath(commandLine, targetPath) {
+  if (typeof commandLine !== 'string' || !commandLine || typeof targetPath !== 'string' || !targetPath) return false;
+  const needle = targetPath.length > 1 && targetPath.endsWith(sep) ? targetPath.slice(0, -1) : targetPath;
+  if (!needle) return false;
+  let index = commandLine.indexOf(needle);
+  while (index !== -1) {
+    const after = commandLine[index + needle.length];
+    if (after === undefined || after === sep || after === '/' || /\s|["':;=,]/.test(after)) {
+      return true;
+    }
+    index = commandLine.indexOf(needle, index + 1);
+  }
+  return false;
+}
+
+async function isPathReferencedByArgs(targetPath, runningArgs) {
+  const variants = new Set([resolve(targetPath)]);
+  const real = await realpath(targetPath).catch(() => null);
+  if (real) variants.add(real);
+  return runningArgs.some(line => {
+    for (const variant of variants) {
+      if (commandReferencesPath(line, variant)) return true;
+    }
+    return false;
+  });
+}
+
+async function directorySizeBytes(targetPath) {
+  let info;
+  try { info = await lstat(targetPath); }
+  catch { return 0; }
+  if (info.isSymbolicLink()) return 0;
+  if (info.isFile()) return info.size;
+  if (!info.isDirectory()) return 0;
+  let total = 0;
+  let entries;
+  try { entries = await readdir(targetPath, { withFileTypes: true }); }
+  catch { return 0; }
+  for (const entry of entries) {
+    if (entry.isSymbolicLink()) continue;
+    const child = join(targetPath, entry.name);
+    if (entry.isDirectory()) {
+      total += await directorySizeBytes(child);
+    } else if (entry.isFile()) {
+      try { total += (await lstat(child)).size; } catch {}
+    }
+  }
+  return total;
+}
+
+async function readActiveBuildVersion(buildsRoot) {
+  try {
+    const raw = JSON.parse(await readFile(join(buildsRoot, 'source-version.json'), 'utf8'));
+    if (raw && typeof raw.version === 'string' && cliVersionPattern.test(raw.version)) {
+      return raw.version;
+    }
+  } catch {}
+  return null;
+}
+
+async function readCopyBuiltAt(folder) {
+  try {
+    const currentDir = await realpath(join(folder, 'current'));
+    const receipt = JSON.parse(await readFile(join(currentDir, 'copy.json'), 'utf8'));
+    if (Number.isFinite(receipt?.builtAt)) return receipt.builtAt;
+  } catch {}
+  return 0;
+}
+
+async function cliVersionTimestamp(versionDir) {
+  let latest = await readCopyBuiltAt(versionDir);
+  let entries;
+  try { entries = await readdir(versionDir, { withFileTypes: true }); }
+  catch { entries = []; }
+  for (const entry of entries) {
+    if (entry.isDirectory() && entry.name.startsWith('context-')) {
+      const subBuiltAt = await readCopyBuiltAt(join(versionDir, entry.name));
+      if (subBuiltAt > latest) latest = subBuiltAt;
+    }
+  }
+  if (latest > 0) return latest;
+  const info = await stat(versionDir).catch(() => null);
+  return info?.mtimeMs ?? 0;
+}
+
+async function collectOrphanCopiesInFolder(buildsRoot, folder, { now, orphanCopyMaxAgeMs }) {
+  let entries;
+  try { entries = await readdir(folder, { withFileTypes: true }); }
+  catch { return []; }
+
+  const currentLink = await readlink(join(folder, 'current')).catch(() => null);
+  const currentName = currentLink ? basename(currentLink) : null;
+  const currentReal = await realpath(join(folder, 'current')).catch(() => null);
+
+  const orphans = [];
+  for (const entry of entries) {
+    if (!entry.isDirectory()) continue;
+    const childPath = join(folder, entry.name);
+    if (entry.name.startsWith('context-')) {
+      orphans.push(...await collectOrphanCopiesInFolder(buildsRoot, childPath, { now, orphanCopyMaxAgeMs }));
+      continue;
+    }
+    if (!entry.name.startsWith('.copy-')) continue;
+    if (currentName && entry.name === currentName) continue;
+    const childReal = await realpath(childPath).catch(() => null);
+    if (currentReal && childReal && childReal === currentReal) continue;
+    const info = await stat(childPath).catch(() => null);
+    if (!info) continue;
+    if (now - info.mtimeMs <= orphanCopyMaxAgeMs) continue;
+    orphans.push({ label: relative(buildsRoot, childPath), path: childPath });
+  }
+  return orphans;
+}
+
+/**
+ * Safely prune old CLI build directories (retaining current + 1 fallback = 2 by default)
+ * and orphaned `.copy-*` temporary directories (> 10 minutes old and not pointed to by `current`).
+ * Strictly skips any directory referenced by a currently running process command line.
+ */
+export async function pruneOldCliBuilds({
+  stateDir,
+  maxVersions = DEFAULT_CLI_BUILD_RETENTION,
+  activeVersion = null,
+  orphanCopyMaxAgeMs = DEFAULT_ORPHAN_COPY_MAX_AGE_MS,
+  now = Date.now(),
+  listRunningArgs,
+} = {}) {
+  const removedVersions = [];
+  const removedOrphanCopies = [];
+  const skippedActive = [];
+  const skippedErrors = [];
+  let freedBytes = 0;
+  if (!stateDir) return { removedVersions, removedOrphanCopies, skippedActive, skippedErrors, freedBytes };
+
+  const buildsRoot = join(resolve(stateDir), 'builds');
+  let entries;
+  try { entries = await readdir(buildsRoot, { withFileTypes: true }); }
+  catch (error) {
+    if (error?.code === 'ENOENT') return { removedVersions, removedOrphanCopies, skippedActive, skippedErrors, freedBytes };
+    skippedErrors.push({ target: 'builds', code: error?.code ?? 'ERROR' });
+    return { removedVersions, removedOrphanCopies, skippedActive, skippedErrors, freedBytes };
+  }
+
+  const versionEntries = entries.filter(entry => entry.isDirectory() && cliVersionPattern.test(entry.name));
+  if (versionEntries.length === 0) return { removedVersions, removedOrphanCopies, skippedActive, skippedErrors, freedBytes };
+
+  const resolvedActive = activeVersion ?? await readActiveBuildVersion(buildsRoot);
+  const versions = await Promise.all(versionEntries.map(async entry => {
+    const dirPath = join(buildsRoot, entry.name);
+    const timestamp = await cliVersionTimestamp(dirPath);
+    return { version: entry.name, path: dirPath, timestamp };
+  }));
+  versions.sort((left, right) => right.timestamp - left.timestamp || right.version.localeCompare(left.version, undefined, { numeric: true }));
+
+  const limit = Number.isInteger(maxVersions) && maxVersions >= 1 ? maxVersions : DEFAULT_CLI_BUILD_RETENTION;
+  const retainedNames = new Set();
+  if (resolvedActive && versions.some(item => item.version === resolvedActive)) {
+    retainedNames.add(resolvedActive);
+  }
+  for (const item of versions) {
+    if (retainedNames.size >= limit) break;
+    retainedNames.add(item.version);
+  }
+
+  const retainedVersions = versions.filter(item => retainedNames.has(item.version));
+  const prunableVersions = versions.filter(item => !retainedNames.has(item.version));
+
+  const prunableOrphans = [];
+  for (const retained of retainedVersions) {
+    prunableOrphans.push(...await collectOrphanCopiesInFolder(buildsRoot, retained.path, { now, orphanCopyMaxAgeMs }));
+  }
+
+  if (prunableVersions.length === 0 && prunableOrphans.length === 0) {
+    return { removedVersions, removedOrphanCopies, skippedActive, skippedErrors, freedBytes };
+  }
+
+  let runningArgs;
+  try {
+    runningArgs = await (listRunningArgs ?? defaultListRunningArgs)();
+  } catch {
+    // Fail-closed: never delete builds or copy dirs if process listing fails.
+    return {
+      removedVersions,
+      removedOrphanCopies,
+      skippedActive: [
+        ...prunableVersions.map(item => item.version),
+        ...prunableOrphans.map(item => item.label),
+      ],
+      skippedErrors,
+      freedBytes,
+    };
+  }
+  if (!Array.isArray(runningArgs)) {
+    return {
+      removedVersions,
+      removedOrphanCopies,
+      skippedActive: [
+        ...prunableVersions.map(item => item.version),
+        ...prunableOrphans.map(item => item.label),
+      ],
+      skippedErrors,
+      freedBytes,
+    };
+  }
+
+  for (const candidate of prunableVersions) {
+    if (await isPathReferencedByArgs(candidate.path, runningArgs)) {
+      skippedActive.push(candidate.version);
+      continue;
+    }
+    const bytes = await directorySizeBytes(candidate.path);
+    try {
+      await rm(candidate.path, { recursive: true, force: true });
+      removedVersions.push(candidate.version);
+      freedBytes += bytes;
+    } catch (error) {
+      if (error?.code !== 'ENOENT') {
+        skippedErrors.push({ target: candidate.version, code: error?.code ?? 'ERROR' });
+      }
+    }
+  }
+
+  for (const orphan of prunableOrphans) {
+    if (await isPathReferencedByArgs(orphan.path, runningArgs)) {
+      skippedActive.push(orphan.label);
+      continue;
+    }
+    const bytes = await directorySizeBytes(orphan.path);
+    try {
+      await rm(orphan.path, { recursive: true, force: true });
+      removedOrphanCopies.push(orphan.label);
+      freedBytes += bytes;
+    } catch (error) {
+      if (error?.code !== 'ENOENT') {
+        skippedErrors.push({ target: orphan.label, code: error?.code ?? 'ERROR' });
+      }
+    }
+  }
+
+  return { removedVersions, removedOrphanCopies, skippedActive, skippedErrors, freedBytes };
 }

@@ -12,9 +12,15 @@ export async function scheduleOfficialCliUpdate({ officialCliPath, stateDir, env
   try {
     const folder = join(stateDir, 'update-checks');
     const day = new Date().toISOString().slice(0, 10);
-    await mkdir(folder, { recursive:true, mode:0o700 });
+    const marker = join(folder, day);
     // Exclusive creation also elects one updater when multiple terminals open together.
-    await writeFile(join(folder, day), '', { flag:'wx', mode:0o600 });
+    try {
+      await writeFile(marker, '', { flag:'wx', mode:0o600 });
+    } catch (error) {
+      if (error?.code !== 'ENOENT') throw error;
+      await mkdir(folder, { recursive:true, mode:0o700 });
+      await writeFile(marker, '', { flag:'wx', mode:0o600 });
+    }
     for (const previous of await readdir(folder)) {
       if (/^\d{4}-\d{2}-\d{2}$/.test(previous) && previous < day) {
         await rm(join(folder, previous), { force:true });

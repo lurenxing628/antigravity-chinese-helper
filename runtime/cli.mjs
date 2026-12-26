@@ -1,32 +1,56 @@
 #!/usr/bin/env node
 import { execFile, spawn } from 'node:child_process';
-import { constants } from 'node:fs';
+import { accessSync, constants, statSync } from 'node:fs';
 import { access, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createInterface } from 'node:readline';
 import { promisify } from 'node:util';
-import { createBackendRuntime } from './backend-runtime.mjs';
-import { prepareSignedNativeCopy } from './native-copy.mjs';
-import { UnsupportedNativeMetadata } from './backend-metadata.mjs';
 import { CliCompatibilityError } from './cli-compatibility.mjs';
-import { buildLocalizedCli, collectCliBuildPlan } from './cli-build.mjs';
 import { prepareCachedCliCopy } from './cli-copy-cache.mjs';
-import { verifyLocalizedCliScreen } from './cli-screen-check.mjs';
-import { scheduleOfficialCliUpdate } from './cli-update.mjs';
-import { localizeCliNativeHelp, nativeCliHelpArgs } from './cli-native-help.mjs';
-import { cliOutputCommand, commandLineTranslator, runCliOutputCommand } from './cli-command-output.mjs';
-import { withCliHud } from './cli-hud.mjs';
 import { CONTEXT_OVERRIDES_ENABLED } from './context-policy.mjs';
 
 const exec = promisify(execFile);
 const runtimeDir = dirname(fileURLToPath(import.meta.url));
 export const defaultCliStateDir = join(homedir(), 'Library', 'Application Support', 'AntigravityChineseHelper', 'cli');
 const dictionaryPath = join(runtimeDir, 'translations.json');
-const valueFlags = new Set(['--add-dir', '--agent', '--conversation', '--resume', '-r', '--effort', '--input-format', '--json-schema',
+const shellQuote = value => `'${String(value).replaceAll("'", "'\\''")}'`;
+
+export function cliHudCommand({ runtimeDir: dir = runtimeDir, nodePath = process.execPath } = {}) {
+  const clientPath = join(dir, 'cli-hud-client');
+  try {
+    accessSync(clientPath, constants.X_OK);
+    if (statSync(clientPath).isFile()) {
+      return `${shellQuote(clientPath)} ${shellQuote(nodePath)} ${shellQuote(dir)}`;
+    }
+  } catch {}
+  return `${shellQuote(nodePath)} --experimental-sqlite --disable-warning=ExperimentalWarning ${shellQuote(join(dir, 'cli-hud.mjs'))}`;
+}
+
+export async function withInteractiveCliHud(args, { runtimeDir: dir = runtimeDir, nodePath = process.execPath, valueFlags: flags = valueFlags } = {}) {
+  const { withCliHud, cliHudSettings } = await import('./cli-hud.mjs');
+  const hudPath = join(dir, 'cli-hud.mjs');
+  const defaultCommand = cliHudSettings({ nodePath, hudPath }).command;
+  const result = await withCliHud(args, { valueFlags: flags, nodePath, hudPath });
+  const preferredCommand = cliHudCommand({ runtimeDir: dir, nodePath });
+  if (preferredCommand === defaultCommand) return result;
+  if (result[0] === '--settings' && typeof result[1] === 'string') {
+    const settings = JSON.parse(result[1]);
+    if (settings?.statusLine?.type === 'command' && settings.statusLine.command === defaultCommand) {
+      settings.statusLine = { ...settings.statusLine, command: preferredCommand };
+      return ['--settings', JSON.stringify(settings), ...result.slice(2)];
+    }
+  }
+  return result;
+}
+const valueFlags = new Set(['--add-dir', '--agent', '--conversation', '--resume', '-r', '--effort', '--hub-port', '--input-format', '--json-schema',
   '--log-file', '--mode', '--model', '--output-format', '--print', '--prompt', '-p', '--print-timeout', '--project',
   '--prompt-interactive', '-i', '--settings']);
+const mayNeedNativeHelp = args => args.length > 0 && (
+  ['help', 'conversations', 'mcp', 'plugin', 'plugins', 'remote-control'].includes(args[0]) ||
+  args.some(arg => arg === 'help' || /^-h(?:=|$)|^--?help(?:full|short|xml|=|$)/.test(arg))
+);
 
 export function parseContextK(value) {
   if (value === 'default') return null;
@@ -40,7 +64,7 @@ export function parseContextK(value) {
 
 export function parseCliArguments(argv, { contextOverridesEnabled = CONTEXT_OVERRIDES_ENABLED } = {}) {
   const args = [], overrides = {};
-  let help = false, collect = false, version = false, command = null;
+  let help = false, collect = false, resolveBinary = false, version = false, command = null;
   for (let index = 0; index < argv.length; index++) {
     const item = argv[index];
     if (item === '--') {
@@ -55,6 +79,7 @@ export function parseCliArguments(argv, { contextOverridesEnabled = CONTEXT_OVER
     if (key) { overrides[key] = parseContextK(argv[++index]); continue; }
     if (argv.length === 1 && (item === '--help' || item === '-h')) { help = true; continue; }
     if (item === '--collect-cli') { collect = true; continue; }
+    if (item === '--resolve-binary') { resolveBinary = true; continue; }
     if (item === '--version') version = true;
     if (command === null && !item.startsWith('-')) command = item;
     args.push(item);
@@ -63,7 +88,7 @@ export function parseCliArguments(argv, { contextOverridesEnabled = CONTEXT_OVER
   if (!contextOverridesEnabled && (command === 'context' || nativeTokens(args).some(item => ['--main-context', '--subagent-context'].includes(item.split('=')[0])))) {
     throw new Error('上下文调节功能已停用，CLI 使用原生默认上下文');
   }
-  return { args, overrides, help, collect, version, command };
+  return { args, overrides, help, collect, resolveBinary, version, command };
 }
 
 function nativeTokens(args) {
@@ -75,7 +100,9 @@ function nativeTokens(args) {
   return tokens;
 }
 const nativeVersionFlag = args => nativeTokens(args).includes('--version');
-const nativeCommand = args => nativeTokens(args).find(item => !item.startsWith('-')) ?? null;
+const nativePositionals = args => nativeTokens(args).filter(item => !item.startsWith('-'));
+const nativeCommand = args => nativePositionals(args)[0] ?? null;
+const nativeAction = args => nativePositionals(args)[1] ?? null;
 
 async function readObject(path, missing = {}) {
   try {
@@ -124,18 +151,34 @@ export async function findCliExecutable(candidate = process.env.ANTIGRAVITY_HELP
 export async function prepareCliCopy({ officialCliPath, stateDir, translationsPath = dictionaryPath,
   mainTokens = null, contextOverridesEnabled = CONTEXT_OVERRIDES_ENABLED, allowFallback = false }) {
   if (!contextOverridesEnabled) mainTokens = null;
-  const dictionary = await stat(translationsPath);
-  const adapterFiles = (await readdir(runtimeDir)).filter(file =>
+  const [dictionary, entries] = await Promise.all([stat(translationsPath), readdir(runtimeDir)]);
+  const adapterFiles = entries.filter(file =>
     (file.startsWith('cli-') || ['cli.mjs','context-policy.mjs','native-copy.mjs','native-title.mjs','native-strings.mjs','backend-metadata.mjs','backend-layout.mjs','backend-hook.js'].includes(file)) &&
     (/\.m?js$/.test(file) || file === 'cli-release-notes.zh-CN.json') && !file.startsWith('cli-hud') &&
-    !['cli-command-output.mjs','cli-update.mjs'].includes(file)).sort();
+    !['cli-command-output.mjs','cli-update.mjs','cli-server-daemon.mjs'].includes(file)).sort();
   const adapter = await Promise.all(adapterFiles.map(async file => [file, (await stat(join(runtimeDir, file))).mtimeMs]));
+  let incompatibleTypes = [CliCompatibilityError];
   return prepareCachedCliCopy({ officialCliPath, stateDir, allowFallback,
-    verifyCandidate:contextOverridesEnabled ? undefined : verifyLocalizedCliScreen,
+    verifyCandidate:contextOverridesEnabled ? undefined : async candidatePath => {
+      const { verifyLocalizedCliScreen } = await import('./cli-screen-check.mjs');
+      return verifyLocalizedCliScreen(candidatePath);
+    },
+    isRetainedPath:async dir => {
+      const { isPathUsedByRunningServer } = await import('./cli-server-daemon.mjs');
+      return isPathUsedByRunningServer(dir);
+    },
     inputs:{ dictionary:{size:dictionary.size, modified:dictionary.mtimeMs}, adapter, mainTokens, contextOverridesEnabled },
-    isIncompatible:error => error instanceof CliCompatibilityError || error instanceof UnsupportedNativeMetadata,
+    isIncompatible:error => incompatibleTypes.some(Type => error instanceof Type),
     async build({sourcePath, destinationPath}) {
-      const translations = await readObject(translationsPath);
+      const [translations, { buildLocalizedCli }, { prepareSignedNativeCopy }, { UnsupportedNativeMetadata }, { NativeLocalizationError }] =
+        await Promise.all([
+          readObject(translationsPath),
+          import('./cli-build.mjs'),
+          import('./native-copy.mjs'),
+          import('./backend-metadata.mjs'),
+          import('./native-strings.mjs'),
+        ]);
+      incompatibleTypes = [CliCompatibilityError, UnsupportedNativeMetadata, NativeLocalizationError];
       return prepareSignedNativeCopy({sourcePath, destinationPath, debugEntitlements:true,
         transform:original => buildLocalizedCli(original, translations, {mainTokens, contextOverridesEnabled})});
     },
@@ -193,7 +236,7 @@ export async function launchCliSession({ binaryPath, args, layout, subagentToken
     child.once('error', reject);
     child.once('exit', (code, signal) => resolve(code ?? (signal === 'SIGINT' ? 130 : 1)));
   });
-  const runtime = subagentTokens === null ? null : createBackendRuntime({
+  const runtime = subagentTokens === null ? null : (await import('./backend-runtime.mjs')).createBackendRuntime({
     machExecutablePath, expectedBinaryPath:binaryPath, layout, targetTokens:subagentTokens,
   });
   const interrupt = () => {};
@@ -210,7 +253,7 @@ export async function launchCliSession({ binaryPath, args, layout, subagentToken
             const { pid } = JSON.parse(line);
             if (!Number.isSafeInteger(pid) || pid <= 0) throw new Error('invalid PID');
             resolve(pid);
-          } catch { reject(new Error('CLI 启动器未返回有效进程编号')); }
+          } catch { reject(new Error('CLI 启动器未返回有效 PID')); }
         });
         lines.once('close', () => reject(new Error('CLI 在上下文设置前结束')));
       }),
@@ -233,8 +276,8 @@ export async function launchCliSession({ binaryPath, args, layout, subagentToken
 }
 
 export function cliHelp(contextOverridesEnabled = CONTEXT_OVERRIDES_ENABLED) {
-  if (!contextOverridesEnabled) return `Antigravity CLI 汉化助手\n命令：agy-zh / agyzh / agyz\n\n用法：\n  agy-zh                  启动中文 CLI\n  agy-zh --collect-cli     列出当前词库缺少的固定文案\n\n原生参数放在 -- 后传入，例如 agy-zh -- --continue。\n上下文使用官方原生默认值。\n直接运行 agy 仍使用官方原版。`;
-  return `Antigravity CLI 汉化助手\n命令：agy-zh / agyzh / agyz\n\n用法：\n  agy-zh                                  启动中文 CLI\n  agy-zh context                          查看上下文设置\n  agy-zh context --main 500 --subagent 500  保存主、子代理各 500K\n  agy-zh context --main default --subagent default\n                                          恢复原生默认\n  agy-zh --main-context 500 --subagent-context 500 -- [agy 参数]\n                                          仅本次使用指定上下文\n  agy-zh --collect-cli                     列出当前词库缺少的固定文案\n\n上下文数字以 K 为单位，1K = 1000 tokens；也可写 1M。\n保存的上下文用于下次启动。\n原生参数放在 -- 后传入，例如 agy-zh -- --continue。\n直接运行 agy 仍使用官方原版。`;
+  if (!contextOverridesEnabled) return `Antigravity CLI 汉化助手\n命令：agy-zh / agyzh / agyz\n\n用法：\n  agy-zh                         启动中文 CLI\n  agy-zh remote-control restart  将后台远程控制服务平滑切换为最新中文版\n  agy-zh server restart          将后台共享服务平滑切换为最新中文版\n  agy-zh --collect-cli           列出当前词库缺少的固定文案\n\n原生参数放在 -- 后传入，例如 agy-zh -- --continue。\n上下文使用官方原生默认值。\n直接运行 agy 仍使用官方原版。`;
+  return `Antigravity CLI 汉化助手\n命令：agy-zh / agyzh / agyz\n\n用法：\n  agy-zh                                  启动中文 CLI\n  agy-zh context                          查看上下文设置\n  agy-zh context --main 500 --subagent 500  保存主、子智能体各 500K\n  agy-zh context --main default --subagent default\n                                          恢复原生默认\n  agy-zh --main-context 500 --subagent-context 500 -- [agy 参数]\n                                          仅本次使用指定上下文\n  agy-zh --collect-cli                     列出当前词库缺少的固定文案\n\n上下文数字以 K 为单位，1K = 1000 tokens；也可写 1M。\n保存的上下文用于下次启动。\n原生参数放在 -- 后传入，例如 agy-zh -- --continue。\n直接运行 agy 仍使用官方原版。`;
 }
 
 async function contextCommand(argv, stateDir, contextOverridesEnabled) {
@@ -246,7 +289,7 @@ async function contextCommand(argv, stateDir, contextOverridesEnabled) {
   }
   if (argv.length) await writeObject(join(stateDir, 'context.json'), value);
   const label = tokens => tokens === null ? '原生默认' : `${tokens / 1000}K`;
-  console.log(`主 Agent：${label(value.mainTokens)}\nSub Agent：${label(value.subagentTokens)}${argv.length ? '\n已保存，下次启动 CLI 生效。' : ''}`);
+  console.log(`主智能体：${label(value.mainTokens)}\n子智能体：${label(value.subagentTokens)}${argv.length ? '\n已保存，下次启动 CLI 生效。' : ''}`);
 }
 
 export async function main(argv = process.argv.slice(2), { stateDir = defaultCliStateDir,
@@ -257,68 +300,189 @@ export async function main(argv = process.argv.slice(2), { stateDir = defaultCli
   if (parsed.help) { console.log(cliHelp(contextOverridesEnabled)); return 0; }
   const officialCliPath = await findCliExecutable();
   if (parsed.collect) {
-    const [binary, dictionary] = await Promise.all([readFile(officialCliPath), readObject(dictionaryPath)]);
+    const [binary, dictionary, { collectCliBuildPlan }] = await Promise.all([
+      readFile(officialCliPath),
+      readObject(dictionaryPath),
+      import('./cli-build.mjs'),
+    ]);
     const {report} = collectCliBuildPlan(binary, dictionary);
     console.log(JSON.stringify(report, null, 2));
     return 0;
   }
-  const nativeHelp = !parsed.version && nativeCliHelpArgs(parsed.args, valueFlags);
-  if (nativeHelp) {
-    const dictionary = await readObject(dictionaryPath);
-    const result = await exec(officialCliPath, nativeHelp, {maxBuffer:1024 * 1024,
-      env:{...process.env, AGY_CLI_DISABLE_AUTO_UPDATE:'true'}}).catch(error => {
-      if (typeof error.code !== 'number') throw error;
-      return error;
-    });
-    const command = cliOutputCommand(nativeHelp, valueFlags);
-    const translate = command && commandLineTranslator(command.command, command.action, dictionary);
-    process.stdout.write(localizeCliNativeHelp(result.stdout, dictionary));
-    process.stderr.write(localizeCliNativeHelp(result.stderr, dictionary, translate));
-    return result.code ?? 0;
+  if (parsed.resolveBinary) {
+    if (process.platform !== 'darwin' || process.arch !== 'arm64') throw new Error('CLI 汉化目前仅支持 macOS arm64');
+    const context = { ...await readCliContext(stateDir, { contextOverridesEnabled }), ...parsed.overrides };
+    const prepared = await prepareCliCopy({officialCliPath, stateDir, mainTokens:context.mainTokens, contextOverridesEnabled,
+      allowFallback:!process.env.ANTIGRAVITY_HELPER_CLI && !contextOverridesEnabled});
+    process.stdout.write(`${prepared.binaryPath}\n`);
+    return 0;
   }
-  const outputCommand = !parsed.version && cliOutputCommand(parsed.args, valueFlags);
+  const action = nativeAction(parsed.args);
+  if (parsed.command === 'remote-control' && action === 'restart' &&
+      parsed.args.some(item => item === '--help' || item === '-h')) {
+    console.log('用法：agy-zh remote-control restart [--force]\n\n将后台远程控制服务切换或重启为最新中文 CLI 版本。\n默认在检测到活跃对话时取消重启以免中断任务；传入 --force 可强制重启。');
+    return 0;
+  }
+  let nativeHelp = null;
+  if (!parsed.version && mayNeedNativeHelp(parsed.args)) {
+    const { localizeCliNativeHelp, nativeCliHelpArgs } = await import('./cli-native-help.mjs');
+    nativeHelp = nativeCliHelpArgs(parsed.args, valueFlags);
+    if (nativeHelp) {
+      const [dictionary, { cliOutputCommand, commandLineTranslator }, result] = await Promise.all([
+        readObject(dictionaryPath),
+        import('./cli-command-output.mjs'),
+        exec(officialCliPath, nativeHelp, {maxBuffer:1024 * 1024,
+          env:{...process.env, AGY_CLI_DISABLE_AUTO_UPDATE:'true'}}).catch(error => {
+          if (typeof error.code !== 'number') throw error;
+          return error;
+        }),
+      ]);
+      const command = cliOutputCommand(nativeHelp, valueFlags);
+      const translate = command && commandLineTranslator(command.command, command.action, dictionary);
+      process.stdout.write(localizeCliNativeHelp(result.stdout, dictionary));
+      process.stderr.write(localizeCliNativeHelp(result.stderr, dictionary, translate));
+      return result.code ?? 0;
+    }
+  }
+  let outputCommand = null;
+  let outputModule = null;
+  if (!parsed.version && parsed.args.length > 0) {
+    outputModule = await import('./cli-command-output.mjs');
+    outputCommand = outputModule.cliOutputCommand(parsed.args, valueFlags);
+  }
   // The native agent list shows a heading only on a TTY. Its localized
   // executable keeps the native TTY and the raw list/JSON output contract.
+  // Shared server, ACP, and remote-control daemon registration must also run
+  // on the localized binary so backend-generated Chinese titles stay active.
   const agentListOnTerminal = outputCommand?.command === 'agents' && process.stdout.isTTY;
-  if (outputCommand && !agentListOnTerminal) {
-    const dictionary = outputCommand.machineOutput ? undefined : await readObject(dictionaryPath);
-    return runCliOutputCommand(officialCliPath, parsed.args, outputCommand, dictionary);
+  const localizedBackendCommand = ['server', 'acp'].includes(outputCommand?.command) ||
+    (outputCommand?.command === 'remote-control' && ['start', 'restart'].includes(outputCommand?.action));
+  if (outputCommand && !agentListOnTerminal && !localizedBackendCommand) {
+    const dictionary = outputCommand.machineOutput || outputCommand.command === 'changelog'
+      ? undefined : await readObject(dictionaryPath);
+    return outputModule.runCliOutputCommand(officialCliPath, parsed.args, outputCommand, dictionary);
   }
-  // Commands that install/update the executable or own a background service
-  // must retain the official program path and lifecycle.
-  if (['install', 'update', 'remote-control', 'mic-serve'].includes(parsed.command) || parsed.version) {
+  // Commands that install/update the executable or own a non-LLM helper service
+  // retain the official program path and lifecycle.
+  const remoteControlManaged = parsed.command === 'remote-control' && ['start', 'restart', 'serve'].includes(action);
+  if (['install', 'update', 'mic-serve'].includes(parsed.command) ||
+      (parsed.command === 'remote-control' && !remoteControlManaged) || parsed.version) {
     const child = spawn(officialCliPath, parsed.args, { stdio:'inherit' });
     return await new Promise((resolve, reject) => { child.once('error', reject); child.once('exit', code => resolve(code ?? 1)); });
   }
-  if (process.platform !== 'darwin' || process.arch !== 'arm64') throw new Error('CLI 汉化目前支持 macOS arm64');
+  if (process.platform !== 'darwin' || process.arch !== 'arm64') throw new Error('CLI 汉化目前仅支持 macOS arm64');
   const context = { ...await readCliContext(stateDir, { contextOverridesEnabled }), ...parsed.overrides };
   const printMode = nativeTokens(parsed.args).some(arg => /^(?:-p|--print|--prompt)(?:=|$)/.test(arg));
   const interactive = parsed.command === null && !printMode;
+  const foregroundDaemon = (parsed.command === 'remote-control' && action === 'serve') ||
+    (parsed.command === 'server' && (!action || action === 'run'));
   let prepared;
   try {
     prepared = await prepareCliCopy({officialCliPath, stateDir, mainTokens:context.mainTokens, contextOverridesEnabled,
       allowFallback:!process.env.ANTIGRAVITY_HELPER_CLI && !contextOverridesEnabled});
   } finally {
-    if (interactive) void scheduleOfficialCliUpdate({officialCliPath, stateDir});
+    if (interactive) void import('./cli-update.mjs').then(({ scheduleOfficialCliUpdate }) =>
+      scheduleOfficialCliUpdate({officialCliPath, stateDir}));
   }
   if (prepared.fallback) {
-    console.error(`官方 CLI ${prepared.fallback.version} 尚未通过汉化检查，本次使用中文 ${prepared.version}。原因：${prepared.fallback.reason}`);
+    console.error(`官方 CLI ${prepared.fallback.version} 尚未通过汉化检查，本次回退使用中文版 CLI ${prepared.version}。原因：${prepared.fallback.reason}`);
   } else if (interactive && (prepared.localization.unsupported?.length || prepared.localization.missing)) {
     // Warn once for this particular published build. Other output formats stay machine-readable.
     try {
       await writeFile(join(dirname(prepared.binaryPath), '.partial-notified'), '', {flag:'wx', mode:0o600});
       const features = [...new Set(prepared.localization.unsupported.map(item => item.feature))];
-      const summary = [features.length ? `${features.join('、')}有入口尚未适配` : '',
-        prepared.localization.missing ? `${prepared.localization.missing} 处已识别文案缺词` : ''].filter(Boolean).join('，');
+      const summary = [features.length ? `${features.join('、')}暂未完全适配` : '',
+        prepared.localization.missing ? `${prepared.localization.missing} 处文案缺少译文` : ''].filter(Boolean).join('，');
       console.error(`CLI ${prepared.version}：${summary}。运行 agy-zh --collect-cli 查看详情。`);
     } catch (error) { if (error.code !== 'EEXIST') console.error('部分界面暂用英文。'); }
   }
-  if (outputCommand) {
-    return runCliOutputCommand(prepared.binaryPath, parsed.args, outputCommand, await readObject(dictionaryPath));
+  const localizedEnv = {...process.env, AGY_CLI_DISABLE_AUTO_UPDATE:'true'};
+  if (parsed.command === 'remote-control' && action === 'restart') {
+    const {
+      adoptRemoteControlLaunchAgent,
+      findStableCliLauncher,
+      inspectRunningServerActivity,
+      readRunningCliServer,
+      remoteControlPlistPath,
+    } = await import('./cli-server-daemon.mjs');
+    const force = parsed.args.includes('--force');
+    const running = await readRunningCliServer({ stateDir });
+    if (running && !force) {
+      const activity = await inspectRunningServerActivity(prepared.binaryPath, { env: localizedEnv, pid: running.pid });
+      if (activity.activeTurns === null || activity.activeTurns > 0) {
+        const countText = activity.activeTurns > 0 ? `当前有 ${activity.activeTurns} 个活跃对话` : '无法确认后台是否空闲';
+        console.error(`后台远程控制服务（PID ${running.pid}）${countText}，已取消重启以免中断任务。`);
+        for (const title of activity.activeTitles) console.error(`  - ${title}`);
+        console.error('请待当前对话结束后再运行 agy-zh remote-control restart，或加 --force 强制重启。');
+        return 1;
+      }
+    }
+    const launcherPath = await findStableCliLauncher();
+    const plistPath = remoteControlPlistPath();
+    let hasPlist = false;
+    try { await access(plistPath, constants.R_OK); hasPlist = true; } catch {}
+    if (!hasPlist) {
+      const [dictionary, { runCliOutputCommand }] = await Promise.all([
+        readObject(dictionaryPath),
+        outputModule ? Promise.resolve(outputModule) : import('./cli-command-output.mjs'),
+      ]);
+      const startArgs = parsed.args.map(item => item === 'restart' ? 'start' : item).filter(item => item !== '--force');
+      const code = await runCliOutputCommand(prepared.binaryPath, startArgs, {command:'remote-control', action:'start'}, dictionary, {env:localizedEnv});
+      if (code !== 0) return code;
+    }
+    const { server } = await adoptRemoteControlLaunchAgent({
+      launcherPath, plistPath, stateDir, expectedVersion:prepared.version,
+      previousPid:running?.pid ?? null, reload:true,
+    });
+    if (server) console.log(`后台远程控制服务已切换为中文 CLI ${server.version}（PID ${server.pid}）。`);
+    else console.log('后台远程控制服务已重载；可运行 agy-zh server status 确认状态。');
+    return 0;
   }
-  const tools = contextOverridesEnabled ? await ensureCliTools(stateDir) : {};
-  const args = interactive ? await withCliHud(parsed.args,{valueFlags}) : parsed.args;
-  const env = interactive ? {...process.env,ANTIGRAVITY_HELPER_CLI_HUD_RUN:`${process.pid}-${Date.now()}`} : process.env;
+  if (parsed.command === 'remote-control' && action === 'start') {
+    const [dictionary, { runCliOutputCommand }, { adoptRemoteControlLaunchAgent, findStableCliLauncher }] = await Promise.all([
+      readObject(dictionaryPath),
+      outputModule ? Promise.resolve(outputModule) : import('./cli-command-output.mjs'),
+      import('./cli-server-daemon.mjs'),
+    ]);
+    const code = await runCliOutputCommand(prepared.binaryPath, parsed.args, outputCommand, dictionary, {env:localizedEnv});
+    if (code !== 0) return code;
+    const launcherPath = await findStableCliLauncher();
+    if (launcherPath) {
+      const { server } = await adoptRemoteControlLaunchAgent({
+        launcherPath, stateDir, expectedVersion:prepared.version, reload:true,
+      });
+      if (server) console.log(`已将后台远程控制服务绑定至中文启动器（CLI ${server.version}，PID ${server.pid}）。`);
+    } else {
+      console.error('提示：未找到已安装的 agy-zh 启动器，请运行“安装CLI汉化.command”后再执行 agy-zh remote-control restart 以固定中文入口。');
+    }
+    return 0;
+  }
+  if (foregroundDaemon) {
+    return await launchCliSession({ ...prepared, args:parsed.args, env:localizedEnv, subagentTokens:null, contextOverridesEnabled:false });
+  }
+  if (outputCommand) {
+    const dictionary = outputCommand.machineOutput || outputCommand.command === 'changelog'
+      ? undefined : await readObject(dictionaryPath);
+    return outputModule.runCliOutputCommand(prepared.binaryPath, parsed.args, outputCommand, dictionary, {env:localizedEnv});
+  }
+  const sharedServerPromise = (parsed.command === null || parsed.command === 'agentview') && !printMode
+    ? import('./cli-server-daemon.mjs').then(({ ensureLocalizedCliServer, usesSharedServer }) =>
+        usesSharedServer(parsed.args, process.env) ? ensureLocalizedCliServer({ prepared, stateDir }) : null)
+    : null;
+  const toolsPromise = contextOverridesEnabled ? ensureCliTools(stateDir) : Promise.resolve({});
+  const argsPromise = interactive
+    ? withInteractiveCliHud(parsed.args, { valueFlags })
+    : Promise.resolve(parsed.args);
+  const [, tools, args] = await Promise.all([sharedServerPromise, toolsPromise, argsPromise]);
+  const env = interactive
+    ? {
+        ...process.env,
+        ...(stateDir !== defaultCliStateDir && !process.env.ANTIGRAVITY_HELPER_CLI_STATE_DIR
+          ? { ANTIGRAVITY_HELPER_CLI_STATE_DIR: stateDir }
+          : {}),
+        ANTIGRAVITY_HELPER_CLI_HUD_RUN: `${process.pid}-${Date.now()}`,
+      }
+    : process.env;
   return await launchCliSession({ ...prepared, ...tools, args, env, subagentTokens:context.subagentTokens, contextOverridesEnabled });
 }
 
