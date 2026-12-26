@@ -1,13 +1,14 @@
 (function installAntigravityChinese(dictionary, runtimeOptions) {
   'use strict';
-  if (location.protocol !== 'https:' || location.hostname !== '127.0.0.1' || window.top !== window) return null;
+  if ((location.protocol !== 'https:' && location.protocol !== 'http:') || location.hostname !== '127.0.0.1' || window.top !== window) return null;
   if (typeof window.electronNative?.getZoomLevel !== 'function' || typeof window.nativeStorage?.getItems !== 'function') return null;
-  // The persistent CDP script also runs before Chromium creates the document.
-  // The runner retries at DOMContentLoaded; an empty document has no UI to translate.
-  if (!document.documentElement || !document.body) return null;
+  // Support early document-start injection during loading so /i18n/zh-CN.json
+  // can be prefetched before DOMContentLoaded; reject empty non-loading docs.
+  const earlyBoot = !document.documentElement || !document.body;
+  if (earlyBoot && (document.readyState !== 'loading' || typeof document.addEventListener !== 'function')) return null;
   window.__antigravityChineseHelper?.uninstall?.();
 
-  const VERSION = '0.3.48';
+  const VERSION = '0.3.61';
   let strings, translationIndex;
   setStrings(dictionary);
   let stopped = false;
@@ -18,62 +19,46 @@
   'use strict';
   actions ??= {};
   const contextOverridesEnabled = actions.contextOverridesEnabled === true;
-
   const window = document.defaultView;
-  // LGb is the app's own quota ring. Retain its React and global Tailwind styles.
-  const nativeCache = createContextRingView.nativeByWindow ??= new WeakMap();
-  if (!nativeCache.has(window)) {
-    let component = null;
-    const React = window.React, ReactDOM = window.ReactDOM;
-    if (typeof React?.createElement === 'function' && typeof ReactDOM?.createRoot === 'function') {
-      for (const name of Object.getOwnPropertyNames(window)) {
-        const value = Object.getOwnPropertyDescriptor(window, name)?.value;
-        if (typeof value !== 'function' || value === createContextRingView) continue;
-        const source = Function.prototype.toString.call(value);
-        if (value.prototype?.isReactComponent || /^class\b/.test(source)) continue;
-        if (source.includes('remainingFraction') && source.includes('quota-progress-circle')) { component = value; break; }
-      }
-    }
-    nativeCache.set(window, component ? {component, React, ReactDOM} : null);
-  }
-  const native = nativeCache.get(window);
-  function ContextNativeRing(props) {
-    const element = native.component(props);
-    const svg = native.React.Children.only(element.props.children);
-    const fraction = props.remainingFraction;
-    const color = fraction >= .9 ? 'stroke-red-500 dark:stroke-red-600'
-      : fraction >= .75 ? 'stroke-yellow-500 dark:stroke-yellow-600'
-      : 'stroke-green-500 dark:stroke-green-600';
-    const children = native.React.Children.map(svg.props.children, child =>
-      child?.props?.['data-testid'] === 'quota-progress-circle'
-        ? native.React.cloneElement(child, {className:color}) : child);
-    return native.React.cloneElement(element, null, native.React.cloneElement(svg, null, children));
-  }
+
   const host = document.createElement('span');
   host.className = 'no-focus-agent-input';
   host.setAttribute('data-ch-keep', 'true');
   host.setAttribute('data-testid', 'context-usage-ring');
   const shadow = host.attachShadow({mode:'open'});
   const tooltipStyles = `
-    .tooltip { position:fixed; inset:auto; z-index:2147483000; width:260px; max-width:calc(100vw - 16px); max-height:calc(100vh - 16px); margin:0; padding:6px 0; border:0; color:var(--foreground,#e8e8eb); background:transparent; overflow:auto; font:12px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif; text-align:left; user-select:text; }
-    .panel { padding:12px 13px; border:1px solid var(--border,#3e4149); border-radius:11px; background:var(--card,#191b20); box-shadow:0 8px 28px rgba(0,0,0,.25); }
-    .heading { display:flex; align-items:center; justify-content:space-between; gap:12px; margin-bottom:9px; }
+    .tooltip { position:fixed; inset:auto; z-index:2147483000; width:280px; max-width:calc(100vw - 16px); max-height:calc(100vh - 16px); margin:0; padding:6px 0; border:0; color:var(--foreground,#e8e8eb); background:transparent; overflow:auto; font:12px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif; text-align:left; user-select:text; }
+    .panel { padding:12px 13px; border:1px solid var(--border,#3e4149); border-radius:12px; background:var(--card,#191b20); box-shadow:0 10px 30px rgba(0,0,0,.28); }
+    .heading { display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:8px; flex-wrap:wrap; }
     .title { font-size:13px; font-weight:600; }
   `;
   const style = document.createElement('style');
   style.textContent = `
     :host { display:inline-flex; align-items:center; gap:4px; flex:0 0 auto; vertical-align:middle; margin-inline-start:3px; color:var(--secondary-foreground,#b6bbc4); }
+    :host([hidden]) { display:none !important; }
     *, *::before, *::after { box-sizing:border-box; }
     [hidden] { display:none !important; }
     .ring-item { display:inline-flex; align-items:center; flex:0 0 auto; }
     button { color:inherit; cursor:pointer; font:inherit; }
-    .ring-trigger { position:relative; display:inline-grid; place-items:center; width:24px; height:24px; padding:2px; border:0; border-radius:50%; background:transparent; }
-    button:hover, button[aria-expanded="true"] { background:var(--secondary,rgba(128,128,128,.15)); color:var(--foreground,#e8e8eb); }
+    .ring-trigger { position:relative; display:inline-flex; align-items:center; gap:4px; height:24px; padding:0 8px 3px; border:1px solid color-mix(in srgb,var(--border,#3e4149) 60%,transparent); border-radius:999px; background:color-mix(in srgb,var(--secondary,rgba(128,128,128,.12)) 45%,transparent); transition:background 150ms ease, border-color 150ms ease, color 150ms ease; }
+    .ring-trigger:hover, .ring-trigger[aria-expanded="true"] { background:var(--secondary,rgba(128,128,128,.18)); border-color:color-mix(in srgb,var(--foreground,#e8e8eb) 28%,var(--border,#3e4149)); color:var(--foreground,#e8e8eb); }
     button:focus-visible { outline:1px solid var(--foreground,#e8e8eb); outline-offset:2px; }
-    slot, .native-fallback { grid-area:1/1; }
-    .native-fallback { display:block; width:20px; height:20px; border:2px solid var(--muted-foreground,#7d8795); border-radius:50%; opacity:.35; }
-    .percentage { position:absolute; inset:0; z-index:3; display:grid; place-items:center; font:600 6.5px/1 ui-monospace,SFMono-Regular,Menlo,monospace; letter-spacing:-.35px; font-variant-numeric:tabular-nums; pointer-events:none; }
+    .ring-badge { font:500 10px/1 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif; letter-spacing:.01em; color:var(--muted-foreground,#9199a6); pointer-events:none; user-select:none; white-space:nowrap; }
+    .ring-trigger:hover .ring-badge, .ring-trigger[aria-expanded="true"] .ring-badge { color:var(--foreground,#e8e8eb); }
+    .percentage { font:600 10.5px/1 ui-monospace,SFMono-Regular,Menlo,monospace; font-variant-numeric:tabular-nums; color:var(--foreground,#e8e8eb); pointer-events:none; user-select:none; white-space:nowrap; }
+    .bar-track { position:absolute; left:8px; right:8px; bottom:2px; height:2px; border-radius:999px; background:color-mix(in srgb,var(--muted-foreground,#7d8795) 22%,transparent); overflow:hidden; pointer-events:none; }
+    .bar-fill { display:block; width:100%; height:100%; border-radius:999px; background:#22c55e; transform:scaleX(0); transform-origin:left center; transition:transform 200ms ease, background 200ms ease; will-change:transform; }
+    .bar-fill[data-tone="yellow"] { background:#eab308; }
+    .bar-fill[data-tone="red"] { background:#ef4444; }
     ${tooltipStyles}
+    .ctx-meta { display:flex; align-items:center; gap:5px; flex-wrap:wrap; margin-bottom:8px; }
+    .model-pill { display:inline-flex; align-items:center; max-width:170px; padding:1px 7px; border-radius:999px; border:1px solid var(--border,#3e4149); background:var(--secondary,rgba(128,128,128,.14)); font-size:10px; font-weight:500; color:var(--foreground,#e8e8eb); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+    .basis-badge { display:inline-flex; align-items:center; padding:1px 6px; border-radius:999px; background:color-mix(in srgb,var(--muted-foreground,#7d8795) 16%,transparent); font-size:10px; color:var(--muted-foreground,#9199a6); white-space:nowrap; }
+    .ctx-progress { position:relative; height:6px; margin-bottom:10px; border-radius:999px; background:color-mix(in srgb,var(--muted-foreground,#7d8795) 20%,transparent); overflow:visible; }
+    .ctx-progress-fill { height:100%; width:0%; border-radius:999px; background:#22c55e; transition:width 240ms ease, background 240ms ease; }
+    .ctx-progress-fill[data-tone="yellow"] { background:#eab308; }
+    .ctx-progress-fill[data-tone="red"] { background:#ef4444; }
+    .ctx-threshold-mark { position:absolute; top:-2px; bottom:-2px; width:2px; border-radius:1px; background:var(--foreground,#e8e8eb); opacity:.75; transform:translateX(-1px); pointer-events:none; }
     dl { display:grid; grid-template-columns:max-content minmax(0,1fr); gap:5px 14px; margin:0; }
     dt { color:var(--muted-foreground,#9199a6); }
     dd { min-width:0; margin:0; text-align:right; font-variant-numeric:tabular-nums; overflow-wrap:anywhere; }
@@ -104,29 +89,122 @@
   metricsHost.style.marginInlineStart = 'auto';
   metricsHost.setAttribute('data-ch-keep', 'true');
   metricsHost.setAttribute('data-testid', 'conversation-metrics');
+  metricsHost.setAttribute('data-density', 'full');
   const metricsShadow = metricsHost.attachShadow({mode:'open'});
   const metricsStyle = document.createElement('style');
   metricsStyle.textContent = `
-    :host { display:flex; align-items:center; justify-content:flex-end; flex:1 1 0%; min-width:min(100%,var(--main-metrics-width,0px)); max-width:100%; margin-inline-start:auto; color:var(--secondary-foreground,#b6bbc4); }
+    :host { display:flex; align-items:center; justify-content:flex-end; flex:1 1 0%; min-width:0; max-width:100%; margin-inline-start:auto; color:var(--secondary-foreground,#b6bbc4); }
+    :host([hidden]) { display:none !important; }
     *, *::before, *::after { box-sizing:border-box; }
     [hidden] { display:none !important; }
-    .metrics-group { display:inline-flex; flex:none; }
-    .metrics-line { display:inline-flex; align-items:baseline; gap:10px; width:max-content; margin:0; padding:2px 0; border:0; border-radius:3px; color:inherit; background:transparent; cursor:default; }
+    .metrics-group { display:inline-flex; flex:none; max-width:100%; }
+    .metrics-line { display:inline-flex; align-items:center; gap:6px; max-width:100%; height:24px; margin:0; padding:2px 8px; border:1px solid color-mix(in srgb,var(--border,#3e4149) 60%,transparent); border-radius:999px; color:inherit; background:color-mix(in srgb,var(--secondary,rgba(128,128,128,.12)) 42%,transparent); cursor:pointer; transition:background 150ms ease, border-color 150ms ease, color 150ms ease; overflow:hidden; }
+    .metrics-line:hover, .metrics-line[aria-expanded="true"] { background:var(--secondary,rgba(128,128,128,.18)); border-color:color-mix(in srgb,var(--foreground,#e8e8eb) 28%,var(--border,#3e4149)); color:var(--foreground,#e8e8eb); }
     .metrics-line:focus-visible { outline:1px solid var(--foreground,#e8e8eb); outline-offset:2px; }
+    .metric-seg { display:inline-flex; align-items:baseline; gap:7px; flex:0 0 auto; }
+    .metric-sep { color:var(--muted-foreground,#9199a6); opacity:.55; font-size:10px; user-select:none; }
     .metric { display:inline-flex; align-items:baseline; flex:0 0 auto; gap:3px; white-space:nowrap; font:10px/1.3 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif; }
     .metric-label { color:var(--muted-foreground,#9199a6); }
     .metric-value { flex:none; font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-variant-numeric:tabular-nums; text-align:right; }
-    .metric-subagent { color:var(--muted-foreground,#9199a6); }
-    :host([data-compact]) .metric-subagent { display:none; }
+    .cache-dot { display:inline-block; width:6px; height:6px; border-radius:50%; background:var(--muted-foreground,#7d8795); flex:none; align-self:center; transition:background 200ms ease; }
+    .cache-dot[data-health="warm"] { background:#22c55e; }
+    .cache-dot[data-health="expiring"] { background:#eab308; }
+    .cache-dot[data-health="cold"] { background:#ef4444; }
+    .subagent-pill { display:inline-flex; align-items:center; padding:1px 6px; border-radius:999px; background:color-mix(in srgb,var(--foreground,#e8e8eb) 10%,transparent); font:600 9.5px/1.2 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif; color:var(--foreground,#e8e8eb); white-space:nowrap; }
+    .metrics-fallback-icon { display:inline-flex; align-items:center; gap:3px; font:500 10px/1.2 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif; color:var(--foreground,#e8e8eb); white-space:nowrap; }
+    :host([data-density="compact"]) .metric[data-metric="ttftMs"] { display:none; }
+    :host([data-density="minimal"]) .metric-seg-speed, :host([data-density="minimal"]) .metric-sep { display:none; }
+    :host([data-density="icon"]) .metric-seg-speed, :host([data-density="icon"]) .metric-sep, :host([data-density="icon"]) .metric[data-metric="inputTokens"], :host([data-density="icon"]) .metric[data-metric="outputTokens"], :host([data-density="icon"]) .metric[data-metric="cacheHitRate"] .metric-label, :host([data-density="icon"]) .subagent-pill { display:none; }
     ${tooltipStyles}
-    .tooltip { width:300px; }
-    table { width:100%; table-layout:fixed; border-collapse:collapse; font-variant-numeric:tabular-nums; white-space:nowrap; }
+    .tooltip { width:420px; max-height:min(520px,calc(100vh - 24px)); }
+    .metrics-panel { padding:0; overflow:hidden; display:flex; flex-direction:column; max-height:min(506px,calc(100vh - 36px)); }
+    .tabs-bar { display:flex; align-items:center; gap:2px; padding:8px 10px 6px; border-bottom:1px solid var(--border,#3e4149); background:color-mix(in srgb,var(--secondary,rgba(128,128,128,.08)) 50%,transparent); flex:none; }
+    .tab-btn { flex:1 1 0; padding:5px 6px; border:0; border-radius:7px; background:transparent; color:var(--muted-foreground,#9199a6); font:500 11.5px/1.2 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif; cursor:pointer; white-space:nowrap; transition:background 140ms ease, color 140ms ease; }
+    .tab-btn:hover { color:var(--foreground,#e8e8eb); background:color-mix(in srgb,var(--secondary,rgba(128,128,128,.16)) 70%,transparent); }
+    .tab-btn[aria-selected="true"] { color:var(--foreground,#e8e8eb); background:var(--secondary,rgba(128,128,128,.22)); font-weight:600; }
+    .copy-id-btn { flex:none; margin-inline-start:4px; padding:4px 7px; border:1px solid color-mix(in srgb,var(--border,#3e4149) 80%,transparent); border-radius:6px; background:transparent; color:var(--muted-foreground,#9199a6); font:500 10px/1.2 ui-monospace,SFMono-Regular,Menlo,monospace; cursor:pointer; white-space:nowrap; transition:background 140ms ease, color 140ms ease, border-color 140ms ease; }
+    .copy-id-btn:hover { color:var(--foreground,#e8e8eb); background:var(--secondary,rgba(128,128,128,.18)); border-color:color-mix(in srgb,var(--foreground,#e8e8eb) 28%,var(--border,#3e4149)); }
+    .bar-prefs { margin-top:10px; padding-top:9px; border-top:1px solid var(--border,#3e4149); }
+    .bar-prefs-head { display:flex; align-items:center; justify-content:space-between; gap:8px; }
+    .bar-prefs-toggle { display:inline-flex; align-items:center; gap:4px; padding:2px 0; border:0; background:transparent; color:var(--muted-foreground,#9199a6); font:500 11px/1.3 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif; cursor:pointer; }
+    .bar-prefs-toggle:hover { color:var(--foreground,#e8e8eb); }
+    .bar-prefs-reset { padding:1px 6px; border:0; border-radius:4px; background:transparent; color:var(--muted-foreground,#9199a6); font-size:10px; cursor:pointer; }
+    .bar-prefs-reset:hover { color:var(--foreground,#e8e8eb); background:var(--secondary,rgba(128,128,128,.16)); }
+    .bar-prefs-body { display:grid; gap:7px; margin-top:7px; }
+    .bar-prefs-row { display:grid; grid-template-columns:32px minmax(0,1fr); align-items:start; gap:6px; }
+    .bar-prefs-group-label { padding-top:4px; font-size:10.5px; color:var(--muted-foreground,#9199a6); white-space:nowrap; }
+    .bar-prefs-chips { display:flex; flex-wrap:wrap; gap:4px; }
+    .tab-body { padding:11px 13px 13px; overflow-y:auto; flex:1 1 auto; }
+    table { width:100%; table-layout:fixed; border-collapse:collapse; font-variant-numeric:tabular-nums; white-space:nowrap; font-size:11.5px; }
     th, td { padding:4px 0; text-align:center; font-weight:400; }
     th { color:var(--muted-foreground,#9199a6); }
-    th:first-child { width:44px; text-align:left; }
-    thead th { padding:0 0 8px; border-bottom:1px solid var(--border,#3e4149); font-size:11px; font-weight:500; }
-    tbody tr:first-child > * { padding-top:8px; }
+    th:first-child { width:56px; text-align:left; }
+    thead th { padding:0 0 7px; border-bottom:1px solid var(--border,#3e4149); font-size:11px; font-weight:500; }
+    tbody tr:first-child > * { padding-top:7px; }
+    tbody tr.total-row > * { padding-top:7px; border-top:1px solid var(--border,#3e4149); font-weight:600; color:var(--foreground,#e8e8eb); }
     td { font-family:ui-monospace,SFMono-Regular,Menlo,monospace; }
+    .summary-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:6px; margin-top:10px; }
+    .stat-card { padding:7px 9px; border:1px solid color-mix(in srgb,var(--border,#3e4149) 70%,transparent); border-radius:8px; background:color-mix(in srgb,var(--secondary,rgba(128,128,128,.09)) 55%,transparent); }
+    .stat-label { display:block; font-size:10px; color:var(--muted-foreground,#9199a6); }
+    .stat-val { display:block; margin-top:2px; font:600 13px/1.2 ui-monospace,SFMono-Regular,Menlo,monospace; color:var(--foreground,#e8e8eb); font-variant-numeric:tabular-nums; }
+    .quick-bars { display:grid; gap:6px; margin-top:10px; padding-top:9px; border-top:1px solid var(--border,#3e4149); }
+    .qbar-row { display:grid; grid-template-columns:62px 1fr 40px; align-items:center; gap:8px; font-size:11px; }
+    .qbar-label { color:var(--muted-foreground,#9199a6); }
+    .qbar-track { height:5px; border-radius:999px; background:color-mix(in srgb,var(--muted-foreground,#7d8795) 20%,transparent); overflow:hidden; }
+    .qbar-fill { height:100%; border-radius:999px; background:#22c55e; transition:width 200ms ease; }
+    .qbar-fill[data-tone="yellow"] { background:#eab308; }
+    .qbar-fill[data-tone="red"] { background:#ef4444; }
+    .qbar-val { text-align:right; font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:10.5px; }
+    .cache-hero { display:flex; align-items:baseline; justify-content:space-between; gap:10px; margin-bottom:10px; }
+    .cache-big { font:700 24px/1.1 ui-monospace,SFMono-Regular,Menlo,monospace; font-variant-numeric:tabular-nums; color:#22c55e; }
+    .cache-big[data-tone="yellow"] { color:#eab308; }
+    .cache-big[data-tone="red"] { color:#ef4444; }
+    .cache-big[data-tone="idle"] { color:var(--muted-foreground,#9199a6); }
+    .ttl-pill { display:inline-flex; align-items:center; gap:5px; padding:3px 8px; border-radius:999px; border:1px solid var(--border,#3e4149); font:500 11px/1.2 ui-monospace,SFMono-Regular,Menlo,monospace; font-variant-numeric:tabular-nums; }
+    .ttl-pill[data-health="warm"] { border-color:rgba(34,197,94,.45); color:#22c55e; }
+    .ttl-pill[data-health="expiring"] { border-color:rgba(234,179,8,.5); color:#eab308; }
+    .ttl-pill[data-health="cold"] { border-color:rgba(239,68,68,.5); color:#ef4444; }
+    .cache-saved { font-size:11px; color:var(--muted-foreground,#9199a6); margin-bottom:8px; }
+    .cache-bar { display:flex; height:8px; border-radius:999px; overflow:hidden; background:color-mix(in srgb,var(--muted-foreground,#7d8795) 20%,transparent); margin-bottom:7px; }
+    .cb-read { background:#22c55e; }
+    .cb-uncached { background:#eab308; }
+    .cb-write { background:#60a5fa; }
+    .cache-legend { display:flex; flex-wrap:wrap; gap:8px 12px; font-size:10.5px; color:var(--muted-foreground,#9199a6); margin-bottom:10px; }
+    .legend-item { display:inline-flex; align-items:center; gap:4px; font-variant-numeric:tabular-nums; }
+    .legend-swatch { width:7px; height:7px; border-radius:2px; display:inline-block; }
+    .spark-wrap { padding:8px; border:1px solid color-mix(in srgb,var(--border,#3e4149) 70%,transparent); border-radius:8px; background:color-mix(in srgb,var(--secondary,rgba(128,128,128,.07)) 45%,transparent); }
+    .spark-title { display:flex; justify-content:space-between; font-size:10.5px; color:var(--muted-foreground,#9199a6); margin-bottom:5px; }
+    .spark-svg { display:block; width:100%; height:76px; }
+    .miss-list { display:grid; gap:4px; margin-top:9px; }
+    .miss-row { display:flex; align-items:center; justify-content:space-between; gap:8px; padding:4px 7px; border-radius:6px; background:rgba(239,68,68,.09); font-size:11px; }
+    .miss-tag { display:inline-flex; align-items:center; padding:1px 6px; border-radius:999px; background:rgba(239,68,68,.18); color:#f87171; font-size:10px; font-weight:600; white-space:nowrap; }
+    .section-hdr { margin:9px 0 5px; font-size:11px; font-weight:600; color:var(--muted-foreground,#9199a6); }
+    .section-hdr:first-child { margin-top:0; }
+    .model-card { padding:7px 9px; margin-bottom:6px; border:1px solid color-mix(in srgb,var(--border,#3e4149) 70%,transparent); border-radius:8px; background:color-mix(in srgb,var(--secondary,rgba(128,128,128,.08)) 50%,transparent); }
+    .model-top { display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:4px; }
+    .model-name { font-size:12px; font-weight:600; color:var(--foreground,#e8e8eb); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+    .model-calls { font:500 10.5px/1 ui-monospace,SFMono-Regular,Menlo,monospace; color:var(--muted-foreground,#9199a6); white-space:nowrap; }
+    .model-stats { display:flex; flex-wrap:wrap; gap:4px 10px; font:10.5px/1.4 ui-monospace,SFMono-Regular,Menlo,monospace; color:var(--secondary-foreground,#b6bbc4); font-variant-numeric:tabular-nums; }
+    .req-toolbar { display:flex; align-items:center; justify-content:space-between; gap:6px; margin-bottom:8px; flex-wrap:wrap; }
+    .chip-row { display:flex; align-items:center; gap:4px; flex-wrap:wrap; }
+    .chip-btn { padding:3px 7px; border:1px solid var(--border,#3e4149); border-radius:999px; background:transparent; color:var(--muted-foreground,#9199a6); font-size:10.5px; cursor:pointer; }
+    .chip-btn[aria-pressed="true"] { border-color:var(--foreground,#e8e8eb); background:var(--secondary,rgba(128,128,128,.22)); color:var(--foreground,#e8e8eb); font-weight:600; }
+    .copy-btn { padding:3px 8px; border:1px solid var(--border,#3e4149); border-radius:6px; background:transparent; color:var(--foreground,#e8e8eb); font-size:10.5px; cursor:pointer; white-space:nowrap; }
+    .copy-btn:hover { background:var(--secondary,rgba(128,128,128,.18)); }
+    .req-list { display:grid; gap:6px; max-height:310px; overflow-y:auto; padding-right:2px; }
+    .req-card { padding:7px 9px; border:1px solid color-mix(in srgb,var(--border,#3e4149) 70%,transparent); border-radius:8px; background:color-mix(in srgb,var(--secondary,rgba(128,128,128,.07)) 50%,transparent); }
+    .req-head { display:flex; align-items:center; justify-content:space-between; gap:6px; margin-bottom:3px; font-size:11px; }
+    .req-left { display:flex; align-items:center; gap:5px; min-width:0; }
+    .src-badge { padding:1px 5px; border-radius:4px; font-size:9.5px; font-weight:600; background:color-mix(in srgb,var(--foreground,#e8e8eb) 11%,transparent); color:var(--foreground,#e8e8eb); flex:none; }
+    .src-badge[data-src="subagent"] { background:rgba(96,165,250,.18); color:#93c5fd; }
+    .src-badge[data-src="background"] { background:rgba(167,139,250,.18); color:#c4b5fd; }
+    .src-badge[data-src="compaction"] { background:rgba(234,179,8,.18); color:#fde047; }
+    .req-metrics { display:flex; flex-wrap:wrap; gap:3px 9px; font:10.5px/1.4 ui-monospace,SFMono-Regular,Menlo,monospace; color:var(--secondary-foreground,#b6bbc4); font-variant-numeric:tabular-nums; }
+    .req-tools { display:flex; flex-wrap:wrap; gap:4px; margin-top:4px; }
+    .tool-chip { padding:1px 5px; border-radius:4px; background:color-mix(in srgb,var(--muted-foreground,#7d8795) 16%,transparent); font:10px/1.3 ui-monospace,SFMono-Regular,Menlo,monospace; color:var(--muted-foreground,#9199a6); }
+    .load-more-btn { width:100%; margin-top:6px; padding:5px 8px; border:1px dashed var(--border,#3e4149); border-radius:7px; background:transparent; color:var(--muted-foreground,#9199a6); font-size:11px; cursor:pointer; }
+    .load-more-btn:hover { color:var(--foreground,#e8e8eb); background:var(--secondary,rgba(128,128,128,.12)); }
+    .empty-state { padding:18px 8px; text-align:center; font-size:11.5px; color:var(--muted-foreground,#9199a6); }
   `;
   metricsShadow.appendChild(metricsStyle);
 
@@ -138,18 +216,93 @@
   let currentMetrics = null;
   let currentSubagentMetrics = null;
   let currentSetting = null;
+  let currentDetails = null;
+  let currentGetDetails = null;
+  let currentCacheSummary = null;
+  let currentDetailsRevision = null;
+  let currentDetailsSig = '';
+  let currentModelLabel = null;
+  let currentSnapshotLabel = null;
+  let currentConversationId = null;
+  let dataRevision = 0;
   let settingDirty = false;
   let applyFeedbackTimer = null;
   let quotaResetTimer = null;
+  let cacheTtlTimer = null;
+  let copyFeedbackTimer = null;
+  let copyIdFeedbackTimer = null;
+  let copyFeedbackText = '复制 Markdown';
+  let activeCopyBtn = null;
+  let activeReqList = null;
+  let activeTab = 'overview';
+  let barPrefsOpen = false;
+  let requestFilter = 'all';
+  let requestRenderLimit = 50;
+  const tabRenderedRevision = {overview:-1, cache:-1, models:-1, requests:-1};
+  let renderedRequestState = '';
+  const BAR_PREFS_KEY = '__agh_bar_prefs_v1';
+  const barPrefDefs = [
+    ['context', '上下文', 'left'],
+    ['fiveHour', '5h 额度', 'left'],
+    ['weekly', '7d 额度', 'left'],
+    ['ttftMs', '首字', 'right'],
+    ['tps', 'TPS', 'right'],
+    ['inputTokens', '输入', 'right'],
+    ['outputTokens', '输出', 'right'],
+    ['cacheHitRate', '缓存', 'right'],
+    ['subagentPill', '子代理徽章', 'right'],
+  ];
+  function loadBarPrefs() {
+    const prefs = {};
+    for (const [key] of barPrefDefs) prefs[key] = true;
+    try {
+      const raw = window?.localStorage?.getItem?.(BAR_PREFS_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object') {
+          for (const [key] of barPrefDefs) {
+            if (typeof parsed[key] === 'boolean') prefs[key] = parsed[key];
+          }
+        }
+      }
+    } catch {}
+    return prefs;
+  }
+  function saveBarPrefs(prefs) {
+    try { window?.localStorage?.setItem?.(BAR_PREFS_KEY, JSON.stringify(prefs)); } catch {}
+  }
+  const barPrefs = loadBarPrefs();
   const numericKeys = ['used', 'maxContext', 'modelCapacity', 'compactionReference'];
   const clampFraction = value => Math.max(0, Math.min(1, value));
   const fractionText = value => value === null ? '—' : `${Math.round(value * 100)}%`;
+  const missReasonLabels = {
+    'cold-start':'首轮冷启动',
+    'ttl-expired':'TTL 过期',
+    'model-switch':'模型切换',
+    'compaction':'上下文压缩',
+    'prefix-change':'前缀变动',
+  };
   function formatTokens(value, digits) {
+    if (value == null || !Number.isFinite(value)) return '—';
     if (value >= 1000000) {
       const formatted = (value / 1000000).toFixed(digits ?? 1);
       return `${digits === undefined ? Number(formatted) : formatted}M`;
     }
     return `${(value / 1000).toFixed(digits ?? 2)}K`;
+  }
+  function formatCompactMetric(value, format) {
+    return value == null ? '—' : format(value).replace(/\.0(?=\D|$)/, '');
+  }
+  function formatClock(ms) {
+    if (!(ms > 0)) return '—';
+    const d = new Date(ms);
+    const pad = v => String(v).padStart(2, '0');
+    return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+  }
+  function clearChildren(node) {
+    if (typeof node.replaceChildren === 'function') node.replaceChildren();
+    else if (typeof node.removeChild === 'function') { while (node.firstChild) node.removeChild(node.firstChild); }
+    else if (Array.isArray(node.children)) node.children.length = 0;
   }
   function listen(target, type, listener, options, collection = permanentListeners) {
     target.addEventListener(type, listener, options);
@@ -157,6 +310,10 @@
   }
   function writeText(node, value) { if (node.textContent !== value) node.textContent = value; }
   function writeAttribute(node, name, value) { if (node.getAttribute(name) !== value) node.setAttribute(name, value); }
+  function clearHoverTimers(card) {
+    if (card.enterTimer !== null) { window.clearTimeout(card.enterTimer); card.enterTimer = null; }
+    if (card.leaveTimer !== null) { window.clearTimeout(card.leaveTimer); card.leaveTimer = null; }
+  }
   function positionTooltip(ring) {
     if (!ring.open || !host.isConnected) return;
     const rect = ring.button.getBoundingClientRect(), bounds = ring.tooltip.getBoundingClientRect();
@@ -171,6 +328,7 @@
     if (ring.tooltip.style.top !== y) ring.tooltip.style.top = y;
   }
   function dismiss(ring) {
+    clearHoverTimers(ring);
     ring.pinned = ring.hovered = ring.focused = false;
     setOpen(ring, false);
   }
@@ -181,14 +339,32 @@
     writeAttribute(ring.button, 'aria-expanded', String(next));
     if (next) {
       active = ring;
+      if (ring === metricsCard) {
+        ensureDetails();
+        renderActiveMetricsTab();
+      }
       ring.tooltip.hidden = false;
       if (ring.usePopover) {
         try { ring.tooltip.showPopover(); }
         catch { ring.tooltip.removeAttribute('popover'); ring.usePopover = false; }
       }
       positionTooltip(ring);
-      listen(window, 'resize', () => positionTooltip(ring), {passive:true}, ring.openListeners);
-      listen(document, 'scroll', () => positionTooltip(ring), {capture:true, passive:true}, ring.openListeners);
+      let posRaf = null;
+      const schedulePosition = () => {
+        if (typeof window.requestAnimationFrame === 'function') {
+          if (posRaf !== null) return;
+          posRaf = window.requestAnimationFrame(() => { posRaf = null; positionTooltip(ring); });
+        } else {
+          positionTooltip(ring);
+        }
+      };
+      ring.openListeners.push(() => {
+        if (posRaf !== null && typeof window.cancelAnimationFrame === 'function') {
+          window.cancelAnimationFrame(posRaf); posRaf = null;
+        }
+      });
+      listen(window, 'resize', schedulePosition, {passive:true}, ring.openListeners);
+      listen(document, 'scroll', schedulePosition, {capture:true, passive:true}, ring.openListeners);
       listen(document, 'pointerdown', event => {
         if (!event.composedPath().includes(ring.item)) dismiss(ring);
       }, true, ring.openListeners);
@@ -207,21 +383,25 @@
       if (active === ring) active = null;
     }
     refreshQuotaCountdown();
+    refreshCacheTtlTimer();
   }
+  const ringBadges = {context:'上下文', 'five-hour':'5h', weekly:'7d'};
   function createRing(key, title, rows) {
     const item = document.createElement('span'); item.className = 'ring-item';
     const button = document.createElement('button');
     button.type = 'button'; button.className = 'ring-trigger no-focus-agent-input'; button.dataset.ring = key;
     button.setAttribute('aria-label', `${title}：未返回`); button.setAttribute('aria-expanded', 'false');
     button.setAttribute('aria-describedby', `context-${key}-tooltip`);
-    const mount = document.createElement('span');
-    mount.slot = `native-${key}`; mount.setAttribute('aria-hidden', 'true');
-    mount.style.cssText = 'display:block;width:20px;height:20px;pointer-events:none;';
-    host.appendChild(mount);
-    const slot = document.createElement('slot'); slot.name = mount.slot;
-    const fallback = document.createElement('span'); fallback.className = 'native-fallback'; fallback.hidden = Boolean(native);
+    const badge = document.createElement('span'); badge.className = 'ring-badge'; badge.textContent = ringBadges[key] ?? '';
     const percentage = document.createElement('span'); percentage.className = 'percentage'; percentage.textContent = '—';
-    button.append(slot, fallback, percentage); item.appendChild(button);
+    const barTrack = document.createElement('span'); barTrack.className = 'bar-track';
+    const barFill = document.createElement('span'); barFill.className = 'bar-fill';
+    barFill.hidden = true;
+    barFill.setAttribute('hidden', '');
+    barFill.style.transform = 'scaleX(0)';
+    barTrack.appendChild(barFill);
+    button.append(badge, percentage, barTrack);
+    item.appendChild(button);
     shadow.appendChild(item);
     const tooltip = document.createElement('div'); tooltip.className = 'tooltip no-focus-agent-input';
     if (key !== 'context') tooltip.style.width = '300px';
@@ -242,43 +422,102 @@
       details.append(term, value); values[rowKey] = {term, value};
     }
     panel.append(heading, details); tooltip.appendChild(panel); item.appendChild(tooltip);
-    const root = native ? native.ReactDOM.createRoot(mount) : null;
-    const ring = {key, item, button, percentage, tooltip, panel, values, root, usePopover,
-      lastFraction:Symbol('initial'), open:false, hovered:false, focused:false, pinned:false, openListeners:[]};
+    const ring = {key, item, button, badge, percentage, barTrack, barFill, tooltip, panel, heading, details, values, usePopover,
+      lastFraction:Symbol('initial'), open:false, hovered:false, focused:false, pinned:false, enterTimer:null, leaveTimer:null, openListeners:[]};
     rings.push(ring);
     bindTooltip(ring);
     renderFraction(ring, null);
     return ring;
   }
   function bindTooltip(ring) {
-    listen(ring.item, 'pointerenter', () => { ring.hovered = true; setOpen(ring, true); });
-    listen(ring.item, 'pointerleave', () => { ring.hovered = false; setOpen(ring, ring.focused || ring.pinned); });
-    listen(ring.item, 'focusin', () => { ring.focused = true; setOpen(ring, true); });
+    listen(ring.item, 'pointerenter', event => {
+      if (event?.pointerType === 'mouse' && active && active !== ring && active.pinned) return;
+      clearHoverTimers(ring);
+      ring.hovered = true;
+      if (event?.pointerType === 'mouse' && !active) {
+        ring.enterTimer = window.setTimeout(() => {
+          ring.enterTimer = null;
+          if (ring.hovered && !disposed && (!active || !active.pinned)) setOpen(ring, true);
+        }, 130);
+      } else {
+        setOpen(ring, true);
+      }
+    });
+    listen(ring.item, 'pointerleave', event => {
+      clearHoverTimers(ring);
+      ring.hovered = false;
+      if (event?.pointerType === 'mouse' && ring.open && !ring.focused && !ring.pinned) {
+        ring.leaveTimer = window.setTimeout(() => {
+          ring.leaveTimer = null;
+          if (!ring.hovered && !ring.focused && !ring.pinned && !disposed) setOpen(ring, false);
+        }, 100);
+      } else {
+        setOpen(ring, ring.focused || ring.pinned);
+      }
+    });
+    listen(ring.item, 'focusin', () => { clearHoverTimers(ring); ring.focused = true; setOpen(ring, true); });
     listen(ring.item, 'focusout', event => {
-      if (event.relatedTarget && ring.item.contains(event.relatedTarget)) return;
+      if (event.relatedTarget && ring.item.contains?.(event.relatedTarget)) return;
+      clearHoverTimers(ring);
       ring.focused = false; setOpen(ring, ring.hovered || ring.pinned);
     });
     listen(ring.button, 'pointerdown', event => { event.preventDefault(); event.stopPropagation(); });
     listen(ring.button, 'mousedown', event => { event.preventDefault(); event.stopPropagation(); });
     listen(ring.button, 'click', event => {
       event.preventDefault(); event.stopPropagation();
+      clearHoverTimers(ring);
       if (ring.pinned) dismiss(ring); else { ring.pinned = true; setOpen(ring, true); }
     });
     listen(ring.button, 'keydown', event => { if (event.key === 'Enter' || event.key === ' ') event.stopPropagation(); });
   }
+  function toneFor(key, clamped) {
+    return key === 'context'
+      ? (clamped >= .9 ? 'red' : clamped >= .75 ? 'yellow' : 'green')
+      : (clamped < .1 ? 'red' : clamped < .25 ? 'yellow' : 'green');
+  }
   function renderFraction(ring, fraction) {
-    writeText(ring.percentage, native ? fractionText(fraction) : '—');
+    writeText(ring.percentage, fractionText(fraction));
     if (ring.lastFraction === fraction) return;
     ring.lastFraction = fraction;
-    if (ring.root) ring.root.render(native.React.createElement(ring.key === 'context' ? ContextNativeRing : native.component, {
-      remainingFraction:fraction ?? undefined, disabled:false, className:'w-full h-full',
-    }));
+    const valid = fraction !== null && fraction !== undefined;
+    const clamped = valid ? clampFraction(fraction) : 0;
+    const tone = valid ? toneFor(ring.key, clamped) : 'green';
+    if (ring.barFill) {
+      if (!valid) {
+        ring.barFill.hidden = true;
+        ring.barFill.setAttribute('hidden', '');
+        ring.barFill.style.transform = 'scaleX(0)';
+      } else {
+        ring.barFill.hidden = false;
+        ring.barFill.removeAttribute('hidden');
+        writeAttribute(ring.barFill, 'data-tone', tone);
+        ring.barFill.style.transform = `scaleX(${Number(clamped.toFixed(4))})`;
+      }
+    }
   }
 
   const context = createRing('context', '上下文用量', [
     ['used', '当前已用上下文'], ['compactionReference', '压缩阈值'],
     ['modelCapacity', '总可用上下文'], ['ratio', '使用比例'],
   ]);
+  const ctxMetaRow = document.createElement('div'); ctxMetaRow.className = 'ctx-meta'; ctxMetaRow.hidden = true;
+  const ctxModelPill = document.createElement('span'); ctxModelPill.className = 'model-pill'; ctxModelPill.setAttribute('data-testid', 'context-model-pill'); ctxModelPill.hidden = true;
+  const ctxBasisBadge = document.createElement('span'); ctxBasisBadge.className = 'basis-badge'; ctxBasisBadge.setAttribute('data-testid', 'context-basis-badge'); ctxBasisBadge.hidden = true;
+  ctxMetaRow.append(ctxModelPill, ctxBasisBadge);
+  const ctxProgress = document.createElement('div'); ctxProgress.className = 'ctx-progress'; ctxProgress.setAttribute('data-testid', 'context-progress-bar'); ctxProgress.hidden = true;
+  const ctxProgressFill = document.createElement('div'); ctxProgressFill.className = 'ctx-progress-fill';
+  const ctxThresholdMark = document.createElement('span'); ctxThresholdMark.className = 'ctx-threshold-mark'; ctxThresholdMark.hidden = true;
+  ctxProgress.append(ctxProgressFill, ctxThresholdMark);
+  // Insert meta badges and visual progress bar between heading and <dl> while keeping <dl> a direct child of context.panel.
+  if (typeof context.details.before === 'function') {
+    context.details.before(ctxMetaRow, ctxProgress);
+  } else if (Array.isArray(context.panel.children)) {
+    const idx = context.panel.children.indexOf(context.details);
+    context.panel.children.splice(idx >= 0 ? idx : 1, 0, ctxMetaRow, ctxProgress);
+    ctxMetaRow.parentElement = context.panel;
+    ctxProgress.parentElement = context.panel;
+  }
+
   const settingForm = document.createElement('form'); settingForm.className = 'context-settings';
   const settingTitle = document.createElement('strong'); settingTitle.className = 'title'; settingTitle.textContent = '上下文长度';
   const settingControls = document.createElement('div'); settingControls.className = 'setting-controls';
@@ -325,14 +564,13 @@
     }
     if (settingApply.disabled) return;
     const modelKey = currentSetting?.modelKey;
-    clearApplyFeedback(); writeText(settingApply, '应用中');
+    clearApplyFeedback(); writeText(settingApply, '保存中');
     const applied = await actions.setContextLimit(tokens);
     if (disposed || currentSetting?.modelKey !== modelKey) return;
     writeText(settingApply, applied ? '已保存' : '应用');
     if (applied) applyFeedbackTimer = window.setTimeout(clearApplyFeedback, 1800);
   });
   listen(settingReset, 'click', () => { clearApplyFeedback(); if (!settingReset.disabled) actions.setContextLimit?.(null); });
-  // Editing and Enter belong to this card, not the chat composer around it.
   for (const type of ['keydown', 'keyup', 'keypress']) listen(context.tooltip, type, event => event.stopPropagation());
   function updateSetting(setting, actualContext) {
     const modelChanged = currentSetting?.modelKey !== setting?.modelKey;
@@ -363,12 +601,12 @@
   function createSubagentContextForm() {
     const form = document.createElement('form'); form.className = 'context-settings';
     form.setAttribute('data-testid', 'subagent-context-form');
-    const title = document.createElement('strong'); title.className = 'title'; title.textContent = '子代理上下文';
+    const title = document.createElement('strong'); title.className = 'title'; title.textContent = '子智能体上下文';
     const controls = document.createElement('div'); controls.className = 'setting-controls';
     const inputRow = document.createElement('label'); inputRow.className = 'setting-input';
     const input = document.createElement('input');
     input.type = 'number'; input.min = '0.001'; input.step = 'any'; input.inputMode = 'decimal'; input.placeholder = '默认';
-    input.setAttribute('aria-label', '子代理上下文长度，单位 K'); input.setAttribute('data-testid', 'subagent-context-input');
+    input.setAttribute('aria-label', '子智能体上下文长度，单位 K'); input.setAttribute('data-testid', 'subagent-context-input');
     const unit = document.createElement('span'); unit.textContent = 'K'; inputRow.append(input, unit);
     const buttons = document.createElement('div'); buttons.className = 'setting-actions';
     const apply = document.createElement('button'); apply.type = 'submit'; apply.textContent = '应用';
@@ -390,7 +628,7 @@
       reset.disabled = disabled || state.targetTokens === null;
       writeText(apply, saving ? '保存中' : '应用');
       const failure = error || state?.error;
-      const message = !connected ? '子代理上下文服务未连接' : failure || (saving ? '正在保存…' : state?.message ?? (loading ? '正在读取子代理设置…' : ''));
+      const message = !connected ? '子智能体上下文服务未连接' : failure || (saving ? '正在保存…' : state?.message ?? (loading ? '正在读取子智能体设置…' : ''));
       writeText(status, message); status.hidden = !message;
       writeAttribute(status, 'data-error', String(Boolean(failure)));
       if (context.open) positionTooltip(context);
@@ -411,7 +649,6 @@
       try {
         const next = await bridge.setLimit(tokens);
         if (disposed) return;
-        // A later broadcast is authoritative, including a change from another window.
         if (revision === startedAtRevision) acceptStatus(next);
       } catch (failure) {
         if (disposed) return;
@@ -451,7 +688,7 @@
         if (disposed) return;
         if (revision === initialRevision) acceptStatus(next);
       }).catch(failure => {
-        if (!disposed && revision === initialRevision) error = `无法读取子代理设置：${failure?.message ?? String(failure)}`;
+        if (!disposed && revision === initialRevision) error = `无法读取子智能体设置：${failure?.message ?? String(failure)}`;
       }).finally(() => {
         if (!disposed) { loading = false; renderStatus(); }
       });
@@ -461,6 +698,7 @@
   const quotaRows = [['remaining', '剩余比例'], ['resetAt', '恢复时间']];
   const fiveHour = createRing('five-hour', '5 小时额度', quotaRows);
   const weekly = createRing('weekly', '每周额度', quotaRows);
+
   const metricDefinitions = [
     ['ttftMs', '首字', value => `${(value / 1000).toFixed(1)}s`],
     ['tps', 'TPS', value => value.toFixed(1)],
@@ -470,61 +708,783 @@
   ];
   const metricsGroup = document.createElement('span'); metricsGroup.className = 'metrics-group';
   const metricsLine = document.createElement('button'); metricsLine.type = 'button'; metricsLine.className = 'metrics-line no-focus-agent-input';
-  metricsLine.setAttribute('aria-label', '查看用量统计'); metricsLine.setAttribute('aria-expanded', 'false');
+  metricsLine.setAttribute('aria-label', '查看用量统计与详情'); metricsLine.setAttribute('aria-expanded', 'false');
   metricsLine.setAttribute('aria-describedby', 'conversation-metrics-tooltip');
+  metricsLine.setAttribute('data-testid', 'metrics-trigger');
+  const speedSeg = document.createElement('span'); speedSeg.className = 'metric-seg metric-seg-speed';
+  const segSep = document.createElement('span'); segSep.className = 'metric-sep'; segSep.textContent = '·'; segSep.setAttribute('aria-hidden', 'true');
+  const usageSeg = document.createElement('span'); usageSeg.className = 'metric-seg metric-seg-usage';
+  const cacheDot = document.createElement('span'); cacheDot.className = 'cache-dot'; cacheDot.setAttribute('data-testid', 'cache-health-dot'); cacheDot.setAttribute('data-health', 'idle');
+  const subagentPill = document.createElement('span'); subagentPill.className = 'subagent-pill'; subagentPill.setAttribute('data-testid', 'subagent-pill'); subagentPill.hidden = true;
   const metricsTooltip = document.createElement('div'); metricsTooltip.className = 'tooltip no-focus-agent-input';
-  metricsTooltip.id = 'conversation-metrics-tooltip'; metricsTooltip.setAttribute('role', 'tooltip'); metricsTooltip.hidden = true;
+  metricsTooltip.id = 'conversation-metrics-tooltip'; metricsTooltip.setAttribute('role', 'dialog'); metricsTooltip.setAttribute('aria-label', '用量与性能详情'); metricsTooltip.hidden = true;
   const metricsPopover = typeof metricsTooltip.showPopover === 'function';
   if (metricsPopover) metricsTooltip.setAttribute('popover', 'manual');
-  const metricsPanel = document.createElement('div'); metricsPanel.className = 'panel';
+  const metricsPanel = document.createElement('div'); metricsPanel.className = 'panel metrics-panel';
+
+  const tabDefs = [
+    ['overview', '概览'],
+    ['cache', '详细缓存'],
+    ['models', '模型与后台'],
+    ['requests', '详细请求'],
+  ];
+  const tabsBar = document.createElement('div'); tabsBar.className = 'tabs-bar'; tabsBar.setAttribute('role', 'tablist');
+  const tabButtons = {};
+  const tabPanels = {};
+  for (const [key, label] of tabDefs) {
+    const btn = document.createElement('button');
+    btn.type = 'button'; btn.className = 'tab-btn'; btn.dataset.tab = key;
+    btn.setAttribute('role', 'tab'); btn.setAttribute('aria-selected', String(key === activeTab));
+    btn.setAttribute('data-testid', `metrics-tab-${key}`);
+    btn.textContent = label;
+    listen(btn, 'click', event => {
+      event.preventDefault(); event.stopPropagation();
+      selectTab(key);
+    });
+    tabsBar.appendChild(btn);
+    tabButtons[key] = btn;
+    const body = document.createElement('div');
+    body.className = 'tab-body'; body.dataset.tabPanel = key;
+    body.setAttribute('role', 'tabpanel');
+    body.setAttribute('data-testid', `metrics-panel-${key}`);
+    body.hidden = key !== activeTab;
+    tabPanels[key] = body;
+  }
+  const copyIdBtn = document.createElement('button');
+  copyIdBtn.type = 'button'; copyIdBtn.className = 'copy-id-btn';
+  copyIdBtn.setAttribute('data-testid', 'copy-conversation-id');
+  copyIdBtn.setAttribute('aria-label', '复制会话 ID');
+  copyIdBtn.setAttribute('title', '复制会话 ID');
+  copyIdBtn.textContent = '复制 ID';
+  copyIdBtn.hidden = true;
+  listen(copyIdBtn, 'click', event => {
+    event.preventDefault(); event.stopPropagation();
+    if (!currentConversationId) return;
+    copyToClipboard(currentConversationId, ok => {
+      if (disposed) return;
+      writeText(copyIdBtn, ok ? '已复制 ID' : '复制失败');
+      window.clearTimeout(copyIdFeedbackTimer);
+      copyIdFeedbackTimer = window.setTimeout(() => {
+        copyIdFeedbackTimer = null;
+        if (!disposed) writeText(copyIdBtn, '复制 ID');
+      }, 1800);
+    });
+  });
+  tabsBar.appendChild(copyIdBtn);
+  metricsPanel.appendChild(tabsBar);
+  for (const [key] of tabDefs) metricsPanel.appendChild(tabPanels[key]);
+
+  // Tab 1 (Overview) skeleton
   const metricsTable = document.createElement('table');
   const tableHead = metricsTable.createTHead().insertRow();
-  for (const label of ['', '主代理', '子代理']) {
+  for (const label of ['', '主智能体', '子智能体']) {
     const cell = document.createElement('th'); cell.scope = 'col'; cell.textContent = label; tableHead.appendChild(cell);
   }
   const subagentHeading = tableHead.lastChild;
   const tableBody = metricsTable.createTBody();
-  function writeMetric(node, cell, value, format, cardFormat, parenthesized) {
-    const formatted = value == null ? '—' : format(value);
-    const text = formatted.replace(/\.0(?=\D|$)/, '');
-    const cardText = value == null ? '—' : cardFormat(value).replace(/\.0(?=\D|$)/, '');
-    writeText(cell, cardText);
-    writeText(node, parenthesized ? `(${text})` : text);
-    // Keep the one-decimal slot even when its trailing zero is not displayed.
-    node.style.width = `${formatted.length + (parenthesized ? 2 : 0)}ch`;
-  }
   const metrics = metricDefinitions.map(([key, label, format, cardFormat = format]) => {
     const item = document.createElement('span'); item.className = 'metric'; item.dataset.metric = key;
     const name = document.createElement('span'); name.className = 'metric-label'; name.textContent = label;
     const value = document.createElement('span'); value.className = 'metric-value'; value.textContent = '—';
-    const subagent = document.createElement('span'); subagent.className = 'metric-value metric-subagent'; subagent.hidden = true;
-    item.append(name, value, subagent); metricsLine.appendChild(item);
+    item.append(name, value);
+    if (key === 'ttftMs' || key === 'tps') speedSeg.appendChild(item); else usageSeg.appendChild(item);
     const row = tableBody.insertRow(), term = document.createElement('th');
     term.scope = 'row'; term.textContent = label; row.appendChild(term);
     const mainCell = row.insertCell(), subagentCell = row.insertCell();
-    return {key, value, subagent, mainCell, subagentCell, format, cardFormat};
+    return {key, label, item, value, mainCell, subagentCell, format, cardFormat, text:'—'};
   });
-  metricsPanel.appendChild(metricsTable); metricsTooltip.appendChild(metricsPanel);
+  const metricsByKey = Object.create(null);
+  for (let i = 0; i < metrics.length; i++) metricsByKey[metrics[i].key] = metrics[i];
+  const totalRow = tableBody.insertRow(); totalRow.className = 'total-row';
+  const totalTerm = document.createElement('th'); totalTerm.scope = 'row'; totalTerm.textContent = '总计'; totalRow.appendChild(totalTerm);
+  const totalMainCell = totalRow.insertCell(); totalMainCell.textContent = '—';
+  const totalSubagentCell = totalRow.insertCell(); totalSubagentCell.textContent = '—'; totalSubagentCell.hidden = true;
+  const overviewExtra = document.createElement('div');
+  const barPrefsSection = document.createElement('div'); barPrefsSection.className = 'bar-prefs';
+  barPrefsSection.setAttribute('data-testid', 'bar-prefs-section');
+  const barPrefsHead = document.createElement('div'); barPrefsHead.className = 'bar-prefs-head';
+  const barPrefsToggle = document.createElement('button');
+  barPrefsToggle.type = 'button'; barPrefsToggle.className = 'bar-prefs-toggle';
+  barPrefsToggle.setAttribute('data-testid', 'bar-prefs-toggle');
+  barPrefsToggle.setAttribute('aria-expanded', 'false');
+  barPrefsToggle.textContent = '自定义底栏显示 ▸';
+  const barPrefsReset = document.createElement('button');
+  barPrefsReset.type = 'button'; barPrefsReset.className = 'bar-prefs-reset';
+  barPrefsReset.setAttribute('data-testid', 'bar-prefs-reset');
+  barPrefsReset.textContent = '恢复默认';
+  barPrefsReset.hidden = true;
+  barPrefsHead.append(barPrefsToggle, barPrefsReset);
+  const barPrefsBody = document.createElement('div'); barPrefsBody.className = 'bar-prefs-body';
+  barPrefsBody.setAttribute('data-testid', 'bar-prefs-body');
+  barPrefsBody.hidden = true;
+  const barPrefButtons = {};
+  for (const [group, groupLabel] of [['left', '左侧'], ['right', '右侧']]) {
+    const row = document.createElement('div'); row.className = 'bar-prefs-row';
+    const labelEl = document.createElement('span'); labelEl.className = 'bar-prefs-group-label'; labelEl.textContent = groupLabel;
+    const chips = document.createElement('div'); chips.className = 'bar-prefs-chips';
+    for (const [key, label, side] of barPrefDefs) {
+      if (side !== group) continue;
+      const chip = document.createElement('button');
+      chip.type = 'button'; chip.className = 'chip-btn';
+      chip.dataset.prefKey = key;
+      chip.setAttribute('data-testid', `bar-pref-${key}`);
+      chip.setAttribute('aria-pressed', String(barPrefs[key]));
+      chip.textContent = label;
+      listen(chip, 'click', event => {
+        event.preventDefault(); event.stopPropagation();
+        barPrefs[key] = !barPrefs[key];
+        saveBarPrefs(barPrefs);
+        applyBarPrefs();
+        if (metricsCard.open) positionTooltip(metricsCard);
+      });
+      barPrefButtons[key] = chip;
+      chips.appendChild(chip);
+    }
+    row.append(labelEl, chips);
+    barPrefsBody.appendChild(row);
+  }
+  listen(barPrefsToggle, 'click', event => {
+    event.preventDefault(); event.stopPropagation();
+    barPrefsOpen = !barPrefsOpen;
+    barPrefsBody.hidden = !barPrefsOpen;
+    writeAttribute(barPrefsToggle, 'aria-expanded', String(barPrefsOpen));
+    writeText(barPrefsToggle, barPrefsOpen ? '自定义底栏显示 ▾' : '自定义底栏显示 ▸');
+    if (metricsCard.open) positionTooltip(metricsCard);
+  });
+  listen(barPrefsReset, 'click', event => {
+    event.preventDefault(); event.stopPropagation();
+    for (const [key] of barPrefDefs) barPrefs[key] = true;
+    saveBarPrefs(barPrefs);
+    applyBarPrefs();
+    if (metricsCard.open) positionTooltip(metricsCard);
+  });
+  barPrefsSection.append(barPrefsHead, barPrefsBody);
+  tabPanels.overview.append(metricsTable, overviewExtra, barPrefsSection);
+
+  const metricsFallbackIcon = document.createElement('span');
+  metricsFallbackIcon.className = 'metrics-fallback-icon';
+  metricsFallbackIcon.setAttribute('data-testid', 'metrics-fallback-icon');
+  metricsFallbackIcon.textContent = '≡ 用量';
+  metricsFallbackIcon.hidden = true;
+  usageSeg.appendChild(cacheDot);
+  metricsLine.append(speedSeg, segSep, usageSeg, subagentPill, metricsFallbackIcon);
+  metricsTooltip.appendChild(metricsPanel);
   metricsGroup.append(metricsLine, metricsTooltip); metricsShadow.appendChild(metricsGroup);
   const metricsCard = {item:metricsGroup, button:metricsLine, tooltip:metricsTooltip, usePopover:metricsPopover,
-    open:false, hovered:false, focused:false, pinned:false, openListeners:[]};
+    open:false, hovered:false, focused:false, pinned:false, enterTimer:null, leaveTimer:null, openListeners:[]};
   bindTooltip(metricsCard);
-  function fitMetrics() {
-    if (disposed || !metricsHost.isConnected) return;
-    metricsHost.setAttribute('data-compact', '');
-    const mainWidth = Math.ceil(metricsLine.getBoundingClientRect().width);
-    metricsHost.style.setProperty('--main-metrics-width', `${mainWidth}px`);
-    metricsHost.removeAttribute('data-compact');
-    if (metricsLine.getBoundingClientRect().width > metricsHost.getBoundingClientRect().width + .5) metricsHost.setAttribute('data-compact', '');
-    if (metricsCard.open) positionTooltip(metricsCard);
+  for (const type of ['keydown', 'keyup', 'keypress']) listen(metricsTooltip, type, event => event.stopPropagation());
+
+  function cacheHealth(diag, now = Date.now()) {
+    if (!diag) return 'idle';
+    const lastMs = diag.lastFinishedAtMs;
+    const windowMs = diag.ttlWindowMs || 300000;
+    if (lastMs > 0) {
+      const remaining = windowMs - (now - lastMs);
+      if (remaining <= 0) return 'idle';
+      if (diag.lastTurnColdMiss) return 'cold';
+      if (remaining < 60000) return 'expiring';
+      return 'warm';
+    }
+    if (diag.lastTurnColdMiss) return 'cold';
+    if (diag.overallHitRate !== null && diag.overallHitRate >= 0.25) return 'warm';
+    return 'idle';
   }
-  const metricsResize = new window.ResizeObserver(fitMetrics);
-  metricsResize.observe(metricsHost);
+  function ensureDetails() {
+    if (!currentDetails && typeof currentGetDetails === 'function') {
+      currentDetails = currentGetDetails() ?? null;
+    }
+    return currentDetails;
+  }
+  function updateCacheDot() {
+    writeAttribute(cacheDot, 'data-health', cacheHealth(currentDetails?.cacheDiagnostics ?? currentCacheSummary));
+  }
+
+  // Zero-reflow responsive density folding using ResizeObserver width + pure math estimation.
+  let observedHostWidth = null;
+  let currentDensity = 'full';
+  function hasVisibleSubagentPill() {
+    return barPrefs.subagentPill && Boolean(currentSubagentMetrics && (currentSubagentMetrics.count ?? 0) > 0);
+  }
+  function estimateWidthFor(density) {
+    const valPx = key => (metricsByKey[key]?.text?.length ?? 1) * 6.5;
+    const showSub = hasVisibleSubagentPill();
+    const subPx = showSub ? (String(currentSubagentMetrics.count).length * 6.5 + 50) : 0;
+    const ttftPx = barPrefs.ttftMs ? (25 + valPx('ttftMs')) : 0;
+    const tpsPx = barPrefs.tps ? (25 + valPx('tps')) : 0;
+    const inPx = barPrefs.inputTokens ? (25 + valPx('inputTokens')) : 0;
+    const outPx = barPrefs.outputTokens ? (25 + valPx('outputTokens')) : 0;
+    const cachePx = barPrefs.cacheHitRate ? (25 + valPx('cacheHitRate') + 13) : 0;
+    const baseChrome = 22;
+    const subGap = subPx ? subPx + 6 : 0;
+    const joinSeg = widths => {
+      let sum = 0, count = 0;
+      for (let i = 0; i < widths.length; i++) {
+        if (widths[i] > 0) { sum += widths[i]; count++; }
+      }
+      return count > 1 ? sum + (count - 1) * 7 : sum;
+    };
+    if (density === 'icon') {
+      return baseChrome + (barPrefs.cacheHitRate ? (valPx('cacheHitRate') + 13) : 42);
+    }
+    const speedW = density === 'full' ? joinSeg([ttftPx, tpsPx])
+      : density === 'compact' ? tpsPx
+      : 0;
+    const usageW = joinSeg([inPx, outPx, cachePx]);
+    const sepGap = (speedW > 0 && usageW > 0) ? 18 : 0;
+    const contentW = speedW + sepGap + usageW + subGap;
+    return baseChrome + (contentW > 0 ? contentW : 42);
+  }
+  function syncFallbackEntry(density = currentDensity) {
+    const hasSpeed = density === 'full'
+      ? (barPrefs.ttftMs || barPrefs.tps)
+      : density === 'compact'
+        ? barPrefs.tps
+        : false;
+    const hasUsage = density === 'icon'
+      ? barPrefs.cacheHitRate
+      : (barPrefs.inputTokens || barPrefs.outputTokens || barPrefs.cacheHitRate);
+    speedSeg.hidden = !hasSpeed;
+    usageSeg.hidden = !hasUsage;
+    segSep.hidden = !(hasSpeed && hasUsage);
+    const hasSub = density !== 'icon' && hasVisibleSubagentPill();
+    metricsFallbackIcon.hidden = Boolean(hasSpeed || hasUsage || hasSub);
+  }
+  function applyDensity(hostWidth = observedHostWidth) {
+    if (disposed) return;
+    let next = 'full';
+    if (typeof hostWidth === 'number' && Number.isFinite(hostWidth) && hostWidth > 0) {
+      if (estimateWidthFor('full') <= hostWidth) next = 'full';
+      else if (estimateWidthFor('compact') <= hostWidth) next = 'compact';
+      else if (estimateWidthFor('minimal') <= hostWidth) next = 'minimal';
+      else next = 'icon';
+    }
+    if (next !== currentDensity) {
+      currentDensity = next;
+      writeAttribute(metricsHost, 'data-density', next);
+    }
+    syncFallbackEntry(next);
+  }
+  function applyBarPrefs() {
+    if (disposed) return;
+    context.item.hidden = !barPrefs.context;
+    fiveHour.item.hidden = !barPrefs.fiveHour;
+    weekly.item.hidden = !barPrefs.weekly;
+    if (!barPrefs.context && context.open) dismiss(context);
+    if (!barPrefs.fiveHour && fiveHour.open) dismiss(fiveHour);
+    if (!barPrefs.weekly && weekly.open) dismiss(weekly);
+    host.hidden = !barPrefs.context && !barPrefs.fiveHour && !barPrefs.weekly;
+    for (const key of ['ttftMs', 'tps', 'inputTokens', 'outputTokens', 'cacheHitRate']) {
+      metricsByKey[key].item.hidden = !barPrefs[key];
+    }
+    cacheDot.hidden = !barPrefs.cacheHitRate;
+    subagentPill.hidden = !hasVisibleSubagentPill();
+    let anyCustom = false;
+    for (const [key] of barPrefDefs) {
+      if (!barPrefs[key]) anyCustom = true;
+      if (barPrefButtons[key]) writeAttribute(barPrefButtons[key], 'aria-pressed', String(barPrefs[key]));
+    }
+    barPrefsReset.hidden = !anyCustom;
+    applyDensity();
+  }
+  applyBarPrefs();
+  const metricsResize = typeof window.ResizeObserver === 'function' ? new window.ResizeObserver(entries => {
+    const entry = entries?.[0];
+    const width = entry?.contentBoxSize?.[0]?.inlineSize ?? entry?.contentRect?.width ?? null;
+    if (typeof width === 'number' && Number.isFinite(width) && width > 0) {
+      observedHostWidth = width;
+      applyDensity(width);
+    }
+  }) : null;
+  metricsResize?.observe(metricsHost);
+
+  function selectTab(nextTab) {
+    if (activeTab === nextTab) return;
+    activeTab = nextTab;
+    for (const [key] of tabDefs) {
+      writeAttribute(tabButtons[key], 'aria-selected', String(key === activeTab));
+      tabPanels[key].hidden = key !== activeTab;
+    }
+    if (metricsCard.open) {
+      renderActiveMetricsTab();
+      positionTooltip(metricsCard);
+    }
+    refreshCacheTtlTimer();
+  }
+
+  let cacheTtlNode = null;
+  function formatTtlState(diag, now = Date.now()) {
+    const windowMs = diag?.ttlWindowMs || 300000;
+    const lastMs = diag?.lastFinishedAtMs;
+    if (!(lastMs > 0)) return {text:'暂无保活计时', health:'idle', remainingMs:0};
+    const remaining = windowMs - (now - lastMs);
+    if (remaining <= 0) return {text:'缓存窗口已过期 (>5m)', health:'cold', remainingMs:0};
+    const sec = Math.ceil(remaining / 1000);
+    const min = Math.floor(sec / 60), remSec = sec % 60;
+    const clock = `${min}:${String(remSec).padStart(2, '0')}`;
+    const health = remaining < 60000 ? 'expiring' : 'warm';
+    return {text:`缓存保活 · 剩余 ${clock}`, health, remainingMs:remaining};
+  }
+  function refreshCacheTtlTimer() {
+    window.clearTimeout(cacheTtlTimer); cacheTtlTimer = null;
+    if (disposed || !metricsCard.open || activeTab !== 'cache') return;
+    const diag = ensureDetails()?.cacheDiagnostics ?? currentCacheSummary;
+    const state = formatTtlState(diag);
+    if (cacheTtlNode) {
+      writeText(cacheTtlNode, state.text);
+      writeAttribute(cacheTtlNode, 'data-health', state.health);
+    }
+    updateCacheDot();
+    if (state.remainingMs > 0) {
+      cacheTtlTimer = window.setTimeout(refreshCacheTtlTimer, 1000);
+    }
+  }
+
+  function renderOverviewTab() {
+    const details = ensureDetails();
+    subagentHeading.hidden = !currentSubagentMetrics;
+    writeText(subagentHeading, currentSubagentMetrics ? `子智能体 (${currentSubagentMetrics.count ?? 0})` : '子智能体');
+    for (const {key, mainCell, subagentCell, cardFormat} of metrics) {
+      writeText(mainCell, formatCompactMetric(currentMetrics?.[key], cardFormat));
+      writeText(subagentCell, formatCompactMetric(currentSubagentMetrics?.[key], cardFormat));
+      subagentCell.hidden = !currentSubagentMetrics;
+    }
+    writeText(totalMainCell, currentMetrics?.conversationTokens != null ? formatTokens(currentMetrics.conversationTokens, 1) : '—');
+    writeText(totalSubagentCell, currentSubagentMetrics?.conversationTokens != null ? formatTokens(currentSubagentMetrics.conversationTokens, 1) : '—');
+    totalSubagentCell.hidden = !currentSubagentMetrics;
+
+    clearChildren(overviewExtra);
+    const totalIn = (currentMetrics?.inputTokens ?? 0) + (currentSubagentMetrics?.inputTokens ?? 0);
+    const totalOut = (currentMetrics?.outputTokens ?? 0) + (currentSubagentMetrics?.outputTokens ?? 0);
+    const totalConv = (currentMetrics?.conversationTokens ?? 0) + (currentSubagentMetrics?.conversationTokens ?? 0);
+    const groupsForCache = details?.modelBreakdown?.groups;
+    const totalCacheRead = groupsForCache?.length
+      ? groupsForCache.reduce((sum, g) => sum + (g.source !== 'background' ? (g.cache ?? 0) : 0), 0)
+      : (details?.cacheDiagnostics?.cacheRead ?? 0);
+    const hasAny = currentMetrics?.conversationTokens != null || currentSubagentMetrics?.conversationTokens != null;
+    const grid = document.createElement('div'); grid.className = 'summary-grid';
+    for (const [label, value] of [
+      ['总 Token 消耗', hasAny ? formatTokens(totalConv, 1) : '—'],
+      ['总缓存读取', hasAny ? formatTokens(totalCacheRead, 1) : '—'],
+      ['总输入 Token', hasAny ? formatTokens(totalIn, 1) : '—'],
+      ['总输出 Token', hasAny ? formatTokens(totalOut, 1) : '—'],
+    ]) {
+      const card = document.createElement('div'); card.className = 'stat-card';
+      const l = document.createElement('span'); l.className = 'stat-label'; l.textContent = label;
+      const v = document.createElement('span'); v.className = 'stat-val'; v.textContent = value;
+      card.append(l, v); grid.appendChild(card);
+    }
+    overviewExtra.appendChild(grid);
+
+    const bars = document.createElement('div'); bars.className = 'quick-bars';
+    const limit = current?.maxContext > 0 ? current.maxContext : current?.compactionReference > 0 ? current.compactionReference : null;
+    const ctxFrac = current?.used != null && limit ? clampFraction(current.used / limit) : null;
+    const fiveFrac = current?.fiveHourQuota?.disabled ? null : current?.fiveHourQuota?.remainingFraction ?? null;
+    const weekFrac = current?.weeklyQuota?.disabled ? null : current?.weeklyQuota?.remainingFraction ?? null;
+    for (const [label, frac, kind] of [['上下文', ctxFrac, 'context'], ['5h 剩余', fiveFrac, 'quota'], ['每周剩余', weekFrac, 'quota']]) {
+      const row = document.createElement('div'); row.className = 'qbar-row';
+      const l = document.createElement('span'); l.className = 'qbar-label'; l.textContent = label;
+      const track = document.createElement('div'); track.className = 'qbar-track';
+      const fill = document.createElement('div'); fill.className = 'qbar-fill';
+      fill.style.width = frac === null ? '0%' : `${Math.round(frac * 100)}%`;
+      if (frac !== null) writeAttribute(fill, 'data-tone', toneFor(kind, frac));
+      track.appendChild(fill);
+      const val = document.createElement('span'); val.className = 'qbar-val'; val.textContent = fractionText(frac);
+      row.append(l, track, val); bars.appendChild(row);
+    }
+    overviewExtra.appendChild(bars);
+    tabRenderedRevision.overview = dataRevision;
+  }
+
+  function renderCacheTab() {
+    const body = tabPanels.cache;
+    clearChildren(body);
+    cacheTtlNode = null;
+    const diag = ensureDetails()?.cacheDiagnostics;
+    if (!diag || (!diag.turns.length && diag.overallHitRate === null)) {
+      const empty = document.createElement('div'); empty.className = 'empty-state'; empty.textContent = '暂无缓存诊断数据';
+      body.appendChild(empty);
+      tabRenderedRevision.cache = dataRevision;
+      return;
+    }
+    const hero = document.createElement('div'); hero.className = 'cache-hero';
+    const big = document.createElement('span'); big.className = 'cache-big';
+    const rate = diag.overallHitRate;
+    big.textContent = rate === null ? '—' : `${(rate * 100).toFixed(1)}%`;
+    const bigTone = rate === null ? 'idle' : rate >= 0.6 ? 'green' : rate >= 0.25 ? 'yellow' : 'red';
+    writeAttribute(big, 'data-tone', bigTone);
+    const ttl = document.createElement('span'); ttl.className = 'ttl-pill'; ttl.setAttribute('data-testid', 'cache-ttl-countdown');
+    const ttlState = formatTtlState(diag);
+    ttl.textContent = ttlState.text;
+    writeAttribute(ttl, 'data-health', ttlState.health);
+    cacheTtlNode = ttl;
+    hero.append(big, ttl);
+    body.appendChild(hero);
+
+    const saved = document.createElement('div'); saved.className = 'cache-saved';
+    saved.textContent = `等效节省输入 ${formatTokens(diag.savedTokens, 1)} · 冷未命中 ${diag.coldMissCount} 次`;
+    body.appendChild(saved);
+
+    const totalBar = diag.cacheRead + diag.uncachedInput + diag.cacheWrite;
+    const bar = document.createElement('div'); bar.className = 'cache-bar';
+    if (totalBar > 0) {
+      for (const [cls, value] of [['cb-read', diag.cacheRead], ['cb-uncached', diag.uncachedInput], ['cb-write', diag.cacheWrite]]) {
+        if (value <= 0) continue;
+        const seg = document.createElement('span'); seg.className = cls;
+        seg.style.width = `${(value / totalBar * 100).toFixed(2)}%`;
+        bar.appendChild(seg);
+      }
+    }
+    body.appendChild(bar);
+
+    const legend = document.createElement('div'); legend.className = 'cache-legend';
+    for (const [color, label, value] of [
+      ['#22c55e', '缓存读取', diag.cacheRead],
+      ['#eab308', '未命中输入', diag.uncachedInput],
+      ['#60a5fa', '缓存写入', diag.cacheWrite],
+    ]) {
+      const item = document.createElement('span'); item.className = 'legend-item';
+      const sw = document.createElement('span'); sw.className = 'legend-swatch'; sw.style.background = color;
+      const txt = document.createElement('span'); txt.textContent = `${label} ${formatTokens(value, 1)}`;
+      item.append(sw, txt); legend.appendChild(item);
+    }
+    body.appendChild(legend);
+
+    const sparkTurns = diag.turns.slice(-30);
+    const sparkWrap = document.createElement('div'); sparkWrap.className = 'spark-wrap';
+    const sparkTitle = document.createElement('div'); sparkTitle.className = 'spark-title';
+    const stLeft = document.createElement('span'); stLeft.textContent = `逐轮命中率趋势（近 ${sparkTurns.length} 轮）`;
+    const stRight = document.createElement('span'); stRight.textContent = diag.lastTurnHitRate != null ? `最新 ${Math.round(diag.lastTurnHitRate * 100)}%` : '';
+    sparkTitle.append(stLeft, stRight);
+    sparkWrap.appendChild(sparkTitle);
+
+    if (sparkTurns.length && typeof document.createElementNS === 'function') {
+      const svgNS = 'http://www.w3.org/2000/svg';
+      const w = 360, h = 76, padX = 8, padY = 8;
+      const svg = document.createElementNS(svgNS, 'svg');
+      svg.setAttribute('viewBox', `0 0 ${w} ${h}`);
+      svg.setAttribute('class', 'spark-svg');
+      svg.setAttribute('data-testid', 'cache-sparkline');
+      for (const ratio of [0, 0.5, 1]) {
+        const y = padY + (1 - ratio) * (h - padY * 2);
+        const line = document.createElementNS(svgNS, 'line');
+        line.setAttribute('x1', String(padX)); line.setAttribute('x2', String(w - padX));
+        line.setAttribute('y1', String(y)); line.setAttribute('y2', String(y));
+        line.setAttribute('stroke', 'currentColor'); line.setAttribute('stroke-opacity', '0.14');
+        line.setAttribute('stroke-width', '1');
+        svg.appendChild(line);
+      }
+      const points = sparkTurns.map((turn, idx) => {
+        const x = sparkTurns.length === 1 ? w / 2 : padX + (idx / (sparkTurns.length - 1)) * (w - padX * 2);
+        const hr = turn.hitRate ?? 0;
+        const y = padY + (1 - clampFraction(hr)) * (h - padY * 2);
+        return {x, y, turn};
+      });
+      if (points.length >= 2) {
+        const polyline = document.createElementNS(svgNS, 'polyline');
+        polyline.setAttribute('fill', 'none');
+        polyline.setAttribute('stroke', '#22c55e');
+        polyline.setAttribute('stroke-width', '1.8');
+        polyline.setAttribute('points', points.map(p => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' '));
+        svg.appendChild(polyline);
+      }
+      for (const pt of points) {
+        const dot = document.createElementNS(svgNS, 'circle');
+        dot.setAttribute('cx', pt.x.toFixed(1));
+        dot.setAttribute('cy', pt.y.toFixed(1));
+        dot.setAttribute('r', pt.turn.coldMiss ? '3.5' : '2.4');
+        dot.setAttribute('fill', pt.turn.coldMiss ? '#ef4444' : '#22c55e');
+        if (pt.turn.coldMiss) {
+          dot.setAttribute('data-cold-miss', 'true');
+          if (pt.turn.missReason) dot.setAttribute('data-miss-reason', pt.turn.missReason);
+        }
+        svg.appendChild(dot);
+      }
+      sparkWrap.appendChild(svg);
+    }
+    body.appendChild(sparkWrap);
+
+    const misses = diag.turns.filter(turn => turn.coldMiss).slice(-5).reverse();
+    if (misses.length) {
+      const list = document.createElement('div'); list.className = 'miss-list';
+      for (const turn of misses) {
+        const row = document.createElement('div'); row.className = 'miss-row';
+        const left = document.createElement('span');
+        left.textContent = `#${turn.index + 1} · ${turn.modelLabel || '未知模型'} · 命中 ${turn.hitRate != null ? `${Math.round(turn.hitRate * 100)}%` : '—'}`;
+        const tag = document.createElement('span'); tag.className = 'miss-tag';
+        tag.textContent = missReasonLabels[turn.missReason] ?? turn.missReason ?? '冷未命中';
+        row.append(left, tag); list.appendChild(row);
+      }
+      body.appendChild(list);
+    }
+    tabRenderedRevision.cache = dataRevision;
+  }
+
+  function renderModelsTab() {
+    const body = tabPanels.models;
+    clearChildren(body);
+    const breakdown = ensureDetails()?.modelBreakdown;
+    const groups = breakdown?.groups ?? [];
+    const subagents = breakdown?.subagents ?? [];
+    if (!groups.length && !subagents.length) {
+      const empty = document.createElement('div'); empty.className = 'empty-state'; empty.textContent = '暂无模型调用记录';
+      body.appendChild(empty);
+      tabRenderedRevision.models = dataRevision;
+      return;
+    }
+    const sections = [
+      ['main', '主对话模型'],
+      ['subagent', '子智能体 / 协作群模型'],
+      ['background', '后台与压缩调用'],
+    ];
+    for (const [src, title] of sections) {
+      const items = groups.filter(g => g.source === src);
+      if (!items.length) continue;
+      const hdr = document.createElement('div'); hdr.className = 'section-hdr'; hdr.textContent = title;
+      body.appendChild(hdr);
+      for (const g of items) {
+        const card = document.createElement('div'); card.className = 'model-card';
+        const top = document.createElement('div'); top.className = 'model-top';
+        const name = document.createElement('span'); name.className = 'model-name'; name.textContent = g.modelLabel;
+        const calls = document.createElement('span'); calls.className = 'model-calls';
+        calls.textContent = `${g.calls} 次${src === 'subagent' && g.agentCount > 0 ? ` · ${g.agentCount} 代理` : ''}${g.retries > 0 ? ` · 重试 ${g.retries}` : ''}`;
+        top.append(name, calls);
+        const stats = document.createElement('div'); stats.className = 'model-stats';
+        const totalIn = g.input + g.cache;
+        const parts = [
+          `输入 ${formatTokens(totalIn, 1)}`,
+          `缓存 ${g.hitRate != null ? `${(g.hitRate * 100).toFixed(1)}%` : '—'}`,
+          `输出 ${formatTokens(g.output, 1)}${g.thinking > 0 ? ` (思考 ${formatTokens(g.thinking, 1)})` : ''}`,
+          `首字 ${g.avgTtftMs != null ? `${(g.avgTtftMs / 1000).toFixed(1)}s` : '—'}`,
+          `TPS ${g.avgTps != null ? g.avgTps.toFixed(1) : '—'}`,
+        ];
+        for (const p of parts) { const s = document.createElement('span'); s.textContent = p; stats.appendChild(s); }
+        card.append(top, stats); body.appendChild(card);
+      }
+    }
+    if (subagents.length) {
+      const hdr = document.createElement('div'); hdr.className = 'section-hdr'; hdr.textContent = `子智能体明细 (${subagents.length})`;
+      body.appendChild(hdr);
+      for (const sub of subagents) {
+        const card = document.createElement('div'); card.className = 'model-card';
+        const top = document.createElement('div'); top.className = 'model-top';
+        const name = document.createElement('span'); name.className = 'model-name'; name.textContent = sub.name;
+        const calls = document.createElement('span'); calls.className = 'model-calls'; calls.textContent = `${sub.calls} 次`;
+        top.append(name, calls);
+        const stats = document.createElement('div'); stats.className = 'model-stats';
+        for (const p of [
+          `输入 ${formatTokens(sub.input + sub.cache, 1)}`,
+          `缓存 ${sub.hitRate != null ? `${(sub.hitRate * 100).toFixed(1)}%` : '—'}`,
+          `输出 ${formatTokens(sub.output, 1)}${sub.thinking > 0 ? ` (思考 ${formatTokens(sub.thinking, 1)})` : ''}`,
+          `TPS ${sub.avgTps != null ? sub.avgTps.toFixed(1) : '—'}`,
+        ]) { const s = document.createElement('span'); s.textContent = p; stats.appendChild(s); }
+        card.append(top, stats); body.appendChild(card);
+      }
+    }
+    tabRenderedRevision.models = dataRevision;
+  }
+
+  function buildMarkdownReport() {
+    const details = ensureDetails();
+    const lines = ['# Antigravity 对话用量统计'];
+    if (currentModelLabel) lines.push(`- 当前模型：${currentModelLabel}`);
+    if (currentMetrics) {
+      lines.push(`- 主智能体：输入 ${formatTokens(currentMetrics.inputTokens, 1)} | 输出 ${formatTokens(currentMetrics.outputTokens, 1)} | 缓存 ${currentMetrics.cacheHitRate != null ? `${(currentMetrics.cacheHitRate * 100).toFixed(1)}%` : '—'} | 首字 ${currentMetrics.ttftMs != null ? `${(currentMetrics.ttftMs / 1000).toFixed(1)}s` : '—'} | TPS ${currentMetrics.tps != null ? currentMetrics.tps.toFixed(1) : '—'}`);
+    }
+    if (currentSubagentMetrics) {
+      lines.push(`- 子智能体 (${currentSubagentMetrics.count})：输入 ${formatTokens(currentSubagentMetrics.inputTokens, 1)} | 输出 ${formatTokens(currentSubagentMetrics.outputTokens, 1)} | 缓存 ${currentSubagentMetrics.cacheHitRate != null ? `${(currentSubagentMetrics.cacheHitRate * 100).toFixed(1)}%` : '—'} | TPS ${currentSubagentMetrics.tps != null ? currentSubagentMetrics.tps.toFixed(1) : '—'}`);
+    }
+    const diag = details?.cacheDiagnostics;
+    if (diag) {
+      lines.push(`- 缓存诊断：命中率 ${diag.overallHitRate != null ? `${(diag.overallHitRate * 100).toFixed(1)}%` : '—'} | 读取 ${formatTokens(diag.cacheRead, 1)} | 未命中 ${formatTokens(diag.uncachedInput, 1)} | 写入 ${formatTokens(diag.cacheWrite, 1)} | 冷未命中 ${diag.coldMissCount} 次`);
+    }
+    const groups = details?.modelBreakdown?.groups ?? [];
+    if (groups.length) {
+      lines.push('', '## 模型分组', '| 来源 | 模型 | 调用 | 输入 | 缓存% | 输出 | 思考 | 首字 | TPS |', '|---|---|---:|---:|---:|---:|---:|---:|---:|');
+      for (const g of groups) {
+        lines.push(`| ${g.source} | ${g.modelLabel} | ${g.calls} | ${formatTokens(g.input + g.cache, 1)} | ${g.hitRate != null ? `${(g.hitRate * 100).toFixed(1)}%` : '—'} | ${formatTokens(g.output, 1)} | ${formatTokens(g.thinking, 1)} | ${g.avgTtftMs != null ? `${(g.avgTtftMs / 1000).toFixed(1)}s` : '—'} | ${g.avgTps != null ? g.avgTps.toFixed(1) : '—'} |`);
+      }
+    }
+    const reqs = details?.requests ?? [];
+    if (reqs.length) {
+      lines.push('', `## 最近请求（${Math.min(reqs.length, 20)}/${reqs.length}）`, '| # | 来源 | 模型 | 输入 | 缓存% | 输出 | 首字 | TPS | 备注 |', '|---:|---|---|---:|---:|---:|---:|---:|---|');
+      for (const r of reqs.slice(0, 20)) {
+        const note = r.coldMiss ? (missReasonLabels[r.missReason] ?? '冷未命中') : (r.tools?.length ? r.tools.slice(0, 3).join(',') : '');
+        lines.push(`| ${r.index + 1} | ${r.source}/${r.kind} | ${r.modelLabel} | ${formatTokens(r.input + r.cache, 1)} | ${r.hitRate != null ? `${(r.hitRate * 100).toFixed(1)}%` : '—'} | ${formatTokens(r.output, 1)} | ${r.ttftMs != null ? `${(r.ttftMs / 1000).toFixed(1)}s` : '—'} | ${r.tps != null ? r.tps.toFixed(1) : '—'} | ${note} |`);
+      }
+    }
+    return lines.join('\n');
+  }
+
+  function filterRequests(list) {
+    if (requestFilter === 'cold-miss') return list.filter(r => r.coldMiss);
+    if (requestFilter === 'background-subagent') return list.filter(r => r.source !== 'main' || r.kind !== 'chat');
+    if (requestFilter === 'slow-ttft') return list.filter(r => r.ttftMs !== null && r.ttftMs >= 3000);
+    return list;
+  }
+
+  function setCopyFeedback(text) {
+    copyFeedbackText = text;
+    if (activeCopyBtn) writeText(activeCopyBtn, text);
+  }
+  function execCommandCopy(text) {
+    if (typeof document.execCommand !== 'function' || !document.body?.appendChild) return false;
+    const area = document.createElement('textarea');
+    try {
+      area.value = text;
+      area.style.cssText = 'position:fixed;left:-9999px;top:-9999px;opacity:0;pointer-events:none;';
+      document.body.appendChild(area);
+      area.focus?.();
+      area.select?.();
+      return Boolean(document.execCommand('copy'));
+    } catch {
+      return false;
+    } finally {
+      area.remove?.();
+    }
+  }
+  function copyToClipboard(text, onDone) {
+    const clip = window.navigator?.clipboard;
+    if (typeof clip?.writeText === 'function') {
+      Promise.resolve().then(() => clip.writeText(text)).then(
+        () => onDone(true),
+        () => onDone(execCommandCopy(text)),
+      );
+    } else {
+      onDone(execCommandCopy(text));
+    }
+  }
+  function renderRequestsTab(preserveScroll = true) {
+    const body = tabPanels.requests;
+    const prevScrollTop = preserveScroll && activeReqList ? (activeReqList.scrollTop ?? 0) : 0;
+    activeReqList = null;
+    activeCopyBtn = null;
+    clearChildren(body);
+    const allReqs = ensureDetails()?.requests ?? [];
+    const toolbar = document.createElement('div'); toolbar.className = 'req-toolbar';
+    const chips = document.createElement('div'); chips.className = 'chip-row';
+    for (const [key, label] of [
+      ['all', '全部'],
+      ['cold-miss', '冷未命中'],
+      ['background-subagent', '后台与子代理'],
+      ['slow-ttft', '慢首字'],
+    ]) {
+      const btn = document.createElement('button'); btn.type = 'button'; btn.className = 'chip-btn';
+      btn.dataset.filter = key; btn.setAttribute('aria-pressed', String(requestFilter === key));
+      btn.setAttribute('data-testid', `req-filter-${key}`);
+      btn.textContent = label;
+      listen(btn, 'click', event => {
+        event.preventDefault(); event.stopPropagation();
+        if (requestFilter === key) return;
+        requestFilter = key; requestRenderLimit = 50;
+        renderRequestsTab(false);
+      }, undefined, []);
+      chips.appendChild(btn);
+    }
+    const copyBtn = document.createElement('button'); copyBtn.type = 'button'; copyBtn.className = 'copy-btn';
+    copyBtn.setAttribute('data-testid', 'copy-markdown-stats');
+    copyBtn.textContent = copyFeedbackText;
+    activeCopyBtn = copyBtn;
+    listen(copyBtn, 'click', event => {
+      event.preventDefault(); event.stopPropagation();
+      const md = buildMarkdownReport();
+      copyToClipboard(md, ok => {
+        if (disposed) return;
+        setCopyFeedback(ok ? '已复制' : '复制失败');
+        window.clearTimeout(copyFeedbackTimer);
+        copyFeedbackTimer = window.setTimeout(() => {
+          copyFeedbackTimer = null;
+          if (!disposed) setCopyFeedback('复制 Markdown');
+        }, 1800);
+      });
+    }, undefined, []);
+    toolbar.append(chips, copyBtn);
+    body.appendChild(toolbar);
+
+    const filtered = filterRequests(allReqs);
+    if (!filtered.length) {
+      const empty = document.createElement('div'); empty.className = 'empty-state';
+      empty.textContent = allReqs.length ? '当前筛选条件下无匹配请求' : '暂无请求明细';
+      body.appendChild(empty);
+      tabRenderedRevision.requests = dataRevision;
+      renderedRequestState = `${requestFilter}:${requestRenderLimit}`;
+      return;
+    }
+
+    const list = document.createElement('div'); list.className = 'req-list'; list.setAttribute('data-testid', 'requests-list');
+    const visible = filtered.slice(0, requestRenderLimit);
+    for (const req of visible) {
+      const card = document.createElement('div'); card.className = 'req-card'; card.setAttribute('data-testid', 'request-row');
+      const head = document.createElement('div'); head.className = 'req-head';
+      const left = document.createElement('span'); left.className = 'req-left';
+      const badge = document.createElement('span'); badge.className = 'src-badge';
+      const badgeKey = req.kind === 'compaction' ? 'compaction' : req.source;
+      writeAttribute(badge, 'data-src', badgeKey);
+      badge.textContent = req.kind === 'compaction' ? '压缩' : req.source === 'subagent' ? '子代理' : req.source === 'background' ? '后台' : '主';
+      const title = document.createElement('span'); title.className = 'model-name';
+      title.textContent = `#${req.index + 1} ${req.modelLabel}${req.source === 'subagent' && req.agentName ? ` · ${req.agentName}` : ''}`;
+      left.append(badge, title);
+      const time = document.createElement('span'); time.className = 'model-calls'; time.textContent = formatClock(req.finishedAtMs);
+      head.append(left, time);
+
+      const mRow = document.createElement('div'); mRow.className = 'req-metrics';
+      const items = [
+        `输入 ${formatTokens(req.input + req.cache, 1)}`,
+        `缓存 ${req.hitRate != null ? `${Math.round(req.hitRate * 100)}%` : '—'}`,
+        `输出 ${formatTokens(req.output, 1)}${req.thinking > 0 ? `(思${formatTokens(req.thinking, 1)})` : ''}`,
+        `首字 ${req.ttftMs != null ? `${(req.ttftMs / 1000).toFixed(1)}s` : '—'}`,
+        `TPS ${req.tps != null ? req.tps.toFixed(1) : '—'}`,
+      ];
+      if (req.retries > 0) items.push(`重试 ${req.retries}`);
+      for (const t of items) { const s = document.createElement('span'); s.textContent = t; mRow.appendChild(s); }
+      if (req.coldMiss) {
+        const miss = document.createElement('span'); miss.className = 'miss-tag';
+        miss.textContent = missReasonLabels[req.missReason] ?? '冷未命中';
+        mRow.appendChild(miss);
+      }
+      card.append(head, mRow);
+      if (req.tools?.length) {
+        const toolsRow = document.createElement('div'); toolsRow.className = 'req-tools';
+        for (const tool of req.tools) {
+          const chip = document.createElement('span'); chip.className = 'tool-chip'; chip.textContent = tool;
+          toolsRow.appendChild(chip);
+        }
+        card.appendChild(toolsRow);
+      }
+      list.appendChild(card);
+    }
+    body.appendChild(list);
+    activeReqList = list;
+    if (prevScrollTop > 0) list.scrollTop = prevScrollTop;
+
+    if (filtered.length > visible.length) {
+      const more = document.createElement('button'); more.type = 'button'; more.className = 'load-more-btn';
+      more.setAttribute('data-testid', 'requests-load-more');
+      more.textContent = `展开更多（剩余 ${filtered.length - visible.length} 条）`;
+      listen(more, 'click', event => {
+        event.preventDefault(); event.stopPropagation();
+        requestRenderLimit += 50;
+        renderRequestsTab(true);
+      }, undefined, []);
+      body.appendChild(more);
+    }
+    tabRenderedRevision.requests = dataRevision;
+    renderedRequestState = `${requestFilter}:${requestRenderLimit}`;
+  }
+
+  function renderActiveMetricsTab() {
+    if (!metricsCard.open) return;
+    if (activeTab === 'overview' && tabRenderedRevision.overview !== dataRevision) renderOverviewTab();
+    else if (activeTab === 'cache' && tabRenderedRevision.cache !== dataRevision) renderCacheTab();
+    else if (activeTab === 'models' && tabRenderedRevision.models !== dataRevision) renderModelsTab();
+    else if (activeTab === 'requests' && (tabRenderedRevision.requests !== dataRevision || renderedRequestState !== `${requestFilter}:${requestRenderLimit}`)) renderRequestsTab();
+  }
+
   listen(host, 'pointerdown', event => event.stopPropagation());
   listen(host, 'mousedown', event => event.stopPropagation());
   listen(host, 'click', event => event.stopPropagation());
-  listen(metricsHost, 'pointerdown', event => { event.preventDefault(); event.stopPropagation(); });
-  listen(metricsHost, 'mousedown', event => { event.preventDefault(); event.stopPropagation(); });
+  listen(metricsHost, 'pointerdown', event => event.stopPropagation());
+  listen(metricsHost, 'mousedown', event => event.stopPropagation());
   listen(metricsHost, 'click', event => event.stopPropagation());
 
   function normalizeQuota(quota) {
@@ -535,6 +1495,23 @@
       disabled:quota?.disabled === true};
   }
   const sameQuota = (a, b) => a.remainingFraction === b.remainingFraction && a.resetAtMs === b.resetAtMs && a.disabled === b.disabled;
+  function detailsSignature(snapshot) {
+    const diag = snapshot?.cacheDiagnostics;
+    const breakdown = snapshot?.modelBreakdown;
+    const reqs = snapshot?.requests;
+    if (!diag && !breakdown && !reqs) return '';
+    const lastTurn = diag?.turns?.at(-1);
+    const firstReq = reqs?.[0];
+    const groups = breakdown?.groups ?? [];
+    const groupSig = groups.map(g => `${g.source}:${g.modelLabel}:${g.calls}:${g.agentCount}:${g.input}:${g.cache}:${g.cacheWrite}:${g.output}:${g.thinking}:${g.avgTtftMs}:${g.avgTps}:${g.retries}`).join(';');
+    const subSig = (breakdown?.subagents ?? []).map(s => `${s.id}:${s.name}:${s.calls}:${s.input}:${s.cache}:${s.output}:${s.thinking}:${s.avgTps}`).join(';');
+    const toolTotal = reqs ? reqs.reduce((sum, r) => sum + (r.tools?.length ?? 0), 0) : 0;
+    return [
+      diag ? `${diag.cacheRead}|${diag.uncachedInput}|${diag.cacheWrite}|${diag.lastFinishedAtMs}|${diag.coldMissCount}|${diag.lastTurnColdMiss}|${diag.turns?.length ?? 0}|${lastTurn?.hitRate}|${lastTurn?.missReason}` : '',
+      groupSig, subSig,
+      reqs ? `${reqs.length}|${toolTotal}|${firstReq?.id}|${firstReq?.input}|${firstReq?.cache}|${firstReq?.output}|${firstReq?.tps}|${firstReq?.coldMiss}` : '',
+    ].join('#');
+  }
   function quotaResetText(quota, now = Date.now()) {
     if (!quota || quota.disabled || quota.resetAtMs === null) return '—';
     const reset = new Date(quota.resetAtMs), today = new Date(now);
@@ -543,10 +1520,12 @@
     const year = reset.getFullYear() === today.getFullYear() ? '' : `${reset.getFullYear()}/`;
     const date = sameDay ? '' : `${year}${pad(reset.getMonth() + 1)}/${pad(reset.getDate())} `;
     const time = `${date}${pad(reset.getHours())}:${pad(reset.getMinutes())}`;
-    if (quota.resetAtMs <= now) return `${time}（已到重置时间）`;
+    if (quota.resetAtMs <= now) return `${time}（已到恢复时间）`;
     const totalMinutes = Math.ceil((quota.resetAtMs - now) / 60000);
     const days = Math.floor(totalMinutes / 1440), hours = Math.floor(totalMinutes % 1440 / 60), minutes = totalMinutes % 60;
-    const remaining = [days && `${days}天`, hours && `${hours}小时`, minutes && `${minutes}分`].filter(Boolean).join('');
+    const remaining = days || hours
+      ? [days && `${days}天`, hours && `${hours}小时`, minutes && `${minutes}分`].filter(Boolean).join('')
+      : `${minutes} 分钟`;
     return `${time}（${remaining}后）`;
   }
   function refreshQuotaCountdown() {
@@ -568,6 +1547,33 @@
     writeText(ring.values.resetAt.value, quotaResetText(quota));
     writeAttribute(ring.button, 'aria-label', `${ring.key === 'weekly' ? '每周额度' : '5 小时额度'}：剩余 ${text}`);
   }
+  function updateContextHeader(next, modelLabel, snapshotLabel) {
+    const hasModel = Boolean(modelLabel);
+    const basis = snapshotLabel?.includes('后端估算') ? '后端估算' : snapshotLabel?.includes('模型统计') ? '模型统计' : '';
+    ctxModelPill.hidden = !hasModel;
+    if (hasModel) writeText(ctxModelPill, modelLabel);
+    ctxBasisBadge.hidden = !basis;
+    if (basis) writeText(ctxBasisBadge, basis);
+    ctxMetaRow.hidden = !hasModel && !basis;
+
+    const scale = Math.max(next.modelCapacity ?? 0, next.maxContext ?? 0, next.compactionReference ?? 0, next.used ?? 0);
+    if (next.used !== null && scale > 0) {
+      ctxProgress.hidden = false;
+      const fillFrac = clampFraction(next.used / scale);
+      const limit = next.maxContext > 0 ? next.maxContext : next.compactionReference > 0 ? next.compactionReference : scale;
+      const toneFrac = clampFraction(next.used / limit);
+      ctxProgressFill.style.width = `${(fillFrac * 100).toFixed(1)}%`;
+      writeAttribute(ctxProgressFill, 'data-tone', toneFor('context', toneFrac));
+      if (next.compactionReference > 0 && next.compactionReference < scale) {
+        ctxThresholdMark.hidden = false;
+        ctxThresholdMark.style.left = `${(clampFraction(next.compactionReference / scale) * 100).toFixed(1)}%`;
+      } else {
+        ctxThresholdMark.hidden = true;
+      }
+    } else {
+      ctxProgress.hidden = true;
+    }
+  }
   function update(snapshot) {
     if (disposed) return false;
     const next = {};
@@ -585,38 +1591,103 @@
           ? key === 'cacheHitRate' ? clampFraction(value) : value : null;
       }
     }
+    if (nextSubagentMetrics) {
+      nextSubagentMetrics.count = typeof snapshot.subagentMetrics.count === 'number' ? snapshot.subagentMetrics.count : 0;
+      nextSubagentMetrics.conversationTokens = typeof snapshot.subagentMetrics.conversationTokens === 'number' ? snapshot.subagentMetrics.conversationTokens : null;
+    }
+    nextMetrics.conversationTokens = typeof snapshot?.metrics?.conversationTokens === 'number' ? snapshot.metrics.conversationTokens : null;
+    const nextModelLabel = snapshot?.modelLabel ?? null;
+    const nextSnapshotLabel = snapshot?.snapshotLabel ?? null;
+    const nextConversationId = typeof snapshot?.conversationId === 'string' && snapshot.conversationId && snapshot.conversationId !== '_new'
+      ? snapshot.conversationId : null;
+    const hasDetailsRevision = typeof snapshot?.detailsRevision === 'number';
+    const nextDetailsSig = hasDetailsRevision ? '' : detailsSignature(snapshot);
+
     const ringsChanged = !current || !numericKeys.every(key => current[key] === next[key]) ||
-      !sameQuota(current.weeklyQuota, next.weeklyQuota) || !sameQuota(current.fiveHourQuota, next.fiveHourQuota);
+      !sameQuota(current.weeklyQuota, next.weeklyQuota) || !sameQuota(current.fiveHourQuota, next.fiveHourQuota) ||
+      currentModelLabel !== nextModelLabel || currentSnapshotLabel !== nextSnapshotLabel;
     const metricsChanged = !currentMetrics || Boolean(currentSubagentMetrics) !== Boolean(nextSubagentMetrics) ||
+      currentMetrics.conversationTokens !== nextMetrics.conversationTokens ||
+      currentSubagentMetrics?.count !== nextSubagentMetrics?.count ||
+      currentSubagentMetrics?.conversationTokens !== nextSubagentMetrics?.conversationTokens ||
       metrics.some(({key}) => currentMetrics[key] !== nextMetrics[key] || currentSubagentMetrics?.[key] !== nextSubagentMetrics?.[key]);
+    const detailsChanged = hasDetailsRevision
+      ? snapshot.detailsRevision !== currentDetailsRevision
+      : (nextDetailsSig !== currentDetailsSig || currentDetailsRevision !== null);
+    const conversationIdChanged = nextConversationId !== currentConversationId;
     const setting = snapshot?.contextSetting ?? null;
     const settingChanged = contextOverridesEnabled && (!current || current.maxContext !== next.maxContext || ['modelKey', 'modelLabel', 'defaultLimit', 'customLimit', 'effectiveLimit', 'maxLimit', 'pending', 'error', 'supported', 'message', 'nativeReady']
       .some(key => currentSetting?.[key] !== setting?.[key]));
-    if (!ringsChanged && !metricsChanged && !settingChanged) return false;
+    if (!ringsChanged && !metricsChanged && !detailsChanged && !settingChanged && !conversationIdChanged) return false;
+    if (conversationIdChanged) {
+      currentConversationId = nextConversationId;
+      copyIdBtn.hidden = !currentConversationId;
+      window.clearTimeout(copyIdFeedbackTimer);
+      copyIdFeedbackTimer = null;
+      writeText(copyIdBtn, '复制 ID');
+      writeAttribute(copyIdBtn, 'title', currentConversationId ? `复制会话 ID: ${currentConversationId}` : '复制会话 ID');
+    }
     if (settingChanged) updateSetting(setting, next.maxContext);
     if (ringsChanged) {
       current = next;
+      currentModelLabel = nextModelLabel;
+      currentSnapshotLabel = nextSnapshotLabel;
       const limit = next.maxContext > 0 ? next.maxContext : next.compactionReference > 0 ? next.compactionReference : null;
       const usedFraction = next.used !== null && limit !== null ? clampFraction(next.used / limit) : null;
       const text = fractionText(usedFraction);
       renderFraction(context, usedFraction);
+      updateContextHeader(next, nextModelLabel, nextSnapshotLabel);
       for (const [key, field] of Object.entries(context.values)) {
         writeText(field.value, key === 'ratio' ? text : next[key] === null ? '—' : formatTokens(next[key]));
       }
-      writeAttribute(context.button, 'aria-label', `上下文已用：${text}；已用 ${next.used === null ? '未返回' : formatTokens(next.used)}；压缩阈值 ${next.compactionReference === null ? '未返回' : formatTokens(next.compactionReference)}`);
+      writeAttribute(context.button, 'aria-label', `上下文用量：${text}（已用 ${next.used === null ? '未返回' : formatTokens(next.used)}，压缩阈值 ${next.compactionReference === null ? '未返回' : formatTokens(next.compactionReference)}）`);
       updateQuota(weekly, next.weeklyQuota); updateQuota(fiveHour, next.fiveHourQuota);
     }
-    if (metricsChanged) {
-      currentMetrics = nextMetrics;
-      currentSubagentMetrics = nextSubagentMetrics;
-      subagentHeading.hidden = !nextSubagentMetrics;
-      for (const {key, value, subagent, mainCell, subagentCell, format, cardFormat} of metrics) {
-        writeMetric(value, mainCell, nextMetrics[key], format, cardFormat, false);
-        writeMetric(subagent, subagentCell, nextSubagentMetrics?.[key], format, cardFormat, true);
-        subagent.hidden = !nextSubagentMetrics || key === 'ttftMs';
-        subagentCell.hidden = !nextSubagentMetrics;
+    if (metricsChanged || detailsChanged || ringsChanged) {
+      if (metricsChanged) {
+        currentMetrics = nextMetrics;
+        currentSubagentMetrics = nextSubagentMetrics;
+        for (const item of metrics) {
+          const text = formatCompactMetric(nextMetrics[item.key], item.format);
+          item.text = text;
+          writeText(item.value, text);
+        }
+        const subCount = nextSubagentMetrics?.count ?? 0;
+        if (nextSubagentMetrics && subCount > 0) writeText(subagentPill, `+${subCount} 子代理`);
+        subagentPill.hidden = !hasVisibleSubagentPill();
+        applyDensity();
       }
-      fitMetrics();
+      if (detailsChanged) {
+        if (hasDetailsRevision) {
+          currentDetailsRevision = snapshot.detailsRevision;
+          currentDetailsSig = '';
+          currentCacheSummary = snapshot.cacheSummary ?? null;
+          if (typeof snapshot.getDetails === 'function') {
+            currentGetDetails = snapshot.getDetails;
+            currentDetails = null;
+          } else {
+            currentGetDetails = null;
+            currentDetails = (snapshot?.cacheDiagnostics || snapshot?.modelBreakdown || snapshot?.requests)
+              ? {cacheDiagnostics:snapshot.cacheDiagnostics ?? null, modelBreakdown:snapshot.modelBreakdown ?? null, requests:snapshot.requests ?? []}
+              : null;
+          }
+        } else {
+          currentDetailsRevision = null;
+          currentDetailsSig = nextDetailsSig;
+          currentGetDetails = null;
+          currentCacheSummary = snapshot?.cacheSummary ?? null;
+          currentDetails = (snapshot?.cacheDiagnostics || snapshot?.modelBreakdown || snapshot?.requests)
+            ? {cacheDiagnostics:snapshot.cacheDiagnostics ?? null, modelBreakdown:snapshot.modelBreakdown ?? null, requests:snapshot.requests ?? []}
+            : null;
+        }
+        updateCacheDot();
+      }
+      dataRevision++;
+      if (metricsCard.open) {
+        ensureDetails();
+        renderActiveMetricsTab();
+        refreshCacheTtlTimer();
+      }
     }
     if (active) positionTooltip(active);
     refreshQuotaCountdown();
@@ -631,11 +1702,19 @@
       if (disposed) return;
       if (active) dismiss(active);
       disposed = true;
+      for (const ring of rings) clearHoverTimers(ring);
+      clearHoverTimers(metricsCard);
       window.clearTimeout(applyFeedbackTimer);
-      metricsResize.disconnect();
+      window.clearTimeout(quotaResetTimer);
+      window.clearTimeout(cacheTtlTimer);
+      window.clearTimeout(copyFeedbackTimer);
+      window.clearTimeout(copyIdFeedbackTimer);
+      metricsResize?.disconnect();
+      currentGetDetails = null;
+      currentDetails = null;
+      currentCacheSummary = null;
       for (const remove of permanentListeners) remove();
       permanentListeners.length = 0;
-      for (const ring of rings) ring.root?.unmount();
       host.remove();
       metricsHost.remove();
     }
@@ -1080,7 +2159,9 @@
       });
     });
     hubs.set(client, hub);
-    hub.unsubscribe = store.subscribe(queueScan);
+    hub.unsubscribe = store.subscribe(() => {
+      if (starts.size || records.size) queueScan();
+    });
     queueScan();
   }
   return {
@@ -1111,7 +2192,14 @@
   const contextLimits = new Map();
   const contextSettings = new Map();
   const storagePrefix = 'antigravityChineseHelper.contextLimit.';
-  let layoutSequence = 0;
+  let sharedLayoutStyle = null, layoutUsers = 0;
+  let usageSeq = 0;
+  const MAX_SUBAGENT_INFLIGHT = 3;
+  const MAX_REQUEST_HISTORY = 200;
+  const CACHE_TTL_WINDOW_MS = 300000;
+  const STREAM_THROTTLE_MS = 120;
+  const emptyStepDetails = new Map();
+  let detailsBuildCount = 0;
   let stopped = false;
   const quotaHubs = new Map();
   const appWindow = document.defaultView;
@@ -1143,13 +2231,73 @@
       }
     }
   }
-  // A child-frame WindowProxy is not a schema and rejects cross-origin reads.
-  // Its window property remains accessible and identifies the browsing context.
-  const nativeGlobals = Object.getOwnPropertyNames(appWindow).map(key => Object.getOwnPropertyDescriptor(appWindow,key)?.value)
-    .filter(value => value?.window !== value);
-  const startSchema = nativeGlobals.find(value => value?.kind === 'message' && value.typeName === 'exa.language_server_pb.StartCascadeRequest');
-  const sideQuestionType = startSchema?.fields.find(field => field.localName === 'trajectoryType')?.enum
-    ?.values.find(value => value.localName === 'SIDE_QUESTION')?.number;
+  let nativeGlobalsBound = false, sideQuestionType, nativeQuotaReader = null, createCheckpoint = null;
+  let boundNativeSymbols = {functionKeys: [], objectKeys: []};
+  function bindNativeGlobals(snapshot) {
+    if (nativeGlobalsBound) return boundNativeSymbols;
+    nativeGlobalsBound = true;
+    const found = {functionKeys: [], objectKeys: []};
+    const objects = snapshot?.objects;
+    const functions = snapshot?.functions;
+    if (objects && functions) {
+      const startSchemaEntry = objects.find(({value}) => value?.kind === 'message' && value.typeName === 'exa.language_server_pb.StartCascadeRequest');
+      if (startSchemaEntry) found.objectKeys.push(startSchemaEntry.key);
+      const startSchema = startSchemaEntry?.value;
+      sideQuestionType = startSchema?.fields.find(field => field.localName === 'trajectoryType')?.enum
+        ?.values.find(value => value.localName === 'SIDE_QUESTION')?.number;
+      const quotaReaderEntry = functions.find(({source}) =>
+        source.includes('retrieveUserQuotaSummary') && source.includes('Promise.resolve') && /5E3|5000/.test(source));
+      if (quotaReaderEntry) found.functionKeys.push(quotaReaderEntry.key);
+      nativeQuotaReader = quotaReaderEntry?.original ?? null;
+      if (contextOverridesEnabled) {
+        const messageSchemaEntry = objects.find(({value}) => value?.kind === 'message' && value.typeName === 'exa.language_server_pb.SendUserCascadeMessageRequest');
+        if (messageSchemaEntry) found.objectKeys.push(messageSchemaEntry.key);
+        const messageSchema = messageSchemaEntry?.value;
+        const checkpointSchema = messageSchema?.fields.find(field => field.localName === 'cascadeConfig')?.message
+          ?.fields.find(field => field.localName === 'checkpointConfig')?.message;
+        const createMessageEntry = functions.find(({source}) =>
+          ['Object.create', '$typeName', '.members', '.localName', '.typeName', '.fieldKind'].every(part => source.includes(part)));
+        if (createMessageEntry) found.functionKeys.push(createMessageEntry.key);
+        const createMessage = createMessageEntry?.original ?? null;
+        createCheckpoint = checkpointSchema && createMessage ? () => createMessage(checkpointSchema) : null;
+      }
+      boundNativeSymbols = found;
+      return found;
+    }
+    // A child-frame WindowProxy is not a schema and rejects cross-origin reads.
+    // Its window property remains accessible and identifies the browsing context.
+    let startSchema = null, messageSchema = null, createMessage = null;
+    for (const key of Object.getOwnPropertyNames(appWindow)) {
+      const value = Object.getOwnPropertyDescriptor(appWindow, key)?.value;
+      if (!value || value.window === value) continue;
+      if (typeof value === 'function') {
+        if (!nativeQuotaReader || (contextOverridesEnabled && !createMessage)) {
+          const source = Function.prototype.toString.call(value);
+          if (!nativeQuotaReader && source.includes('retrieveUserQuotaSummary') && source.includes('Promise.resolve') && /5E3|5000/.test(source)) {
+            nativeQuotaReader = value;
+            found.functionKeys.push(key);
+          }
+          if (contextOverridesEnabled && !createMessage && ['Object.create', '$typeName', '.members', '.localName', '.typeName', '.fieldKind'].every(part => source.includes(part))) {
+            createMessage = value;
+            found.functionKeys.push(key);
+          }
+        }
+      } else if (value.kind === 'message') {
+        if (!startSchema && value.typeName === 'exa.language_server_pb.StartCascadeRequest') { startSchema = value; found.objectKeys.push(key); }
+        else if (contextOverridesEnabled && !messageSchema && value.typeName === 'exa.language_server_pb.SendUserCascadeMessageRequest') { messageSchema = value; found.objectKeys.push(key); }
+      }
+    }
+    sideQuestionType = startSchema?.fields.find(field => field.localName === 'trajectoryType')?.enum
+      ?.values.find(value => value.localName === 'SIDE_QUESTION')?.number;
+    if (contextOverridesEnabled) {
+      const checkpointSchema = messageSchema?.fields.find(field => field.localName === 'cascadeConfig')?.message
+        ?.fields.find(field => field.localName === 'checkpointConfig')?.message;
+      createCheckpoint = checkpointSchema && createMessage ? () => createMessage(checkpointSchema) : null;
+    }
+    boundNativeSymbols = found;
+    return found;
+  }
+  if (runtimeOptions?.deferNativeScan !== true) bindNativeGlobals(runtimeOptions?.windowSnapshot);
   const sidebarSelector = '[data-testid="conversation-list-sidebar"]';
   let titles = null;
   function bindTitleClient(client, store) {
@@ -1164,6 +2312,7 @@
   function setFallbackTitles(enabled) {
     if (stopped || (enabled === true) === Boolean(titles)) return;
     if (enabled === true) {
+      if (!nativeGlobalsBound) bindNativeGlobals();
       titles = createTitles(async client => { await catalog(client); return clientCache(client).titleModel; }, {sideQuestionType});
       for (const instance of instances.values()) bindTitleClient(instance.client, instance.summaryStore);
       for (const sidebar of document.querySelectorAll(sidebarSelector)) {
@@ -1177,18 +2326,6 @@
       if (contextOverridesEnabled) for (const instance of instances.values()) bindContextClient(instance, instance.client);
     }
   }
-  const nativeQuotaReader = nativeGlobals.find(value => typeof value === 'function' && (() => {
-      const source = Function.prototype.toString.call(value);
-      return source.includes('retrieveUserQuotaSummary') && source.includes('Promise.resolve') && /5E3|5000/.test(source);
-    })());
-  const messageSchema = nativeGlobals.find(value => value?.kind === 'message' && value.typeName === 'exa.language_server_pb.SendUserCascadeMessageRequest');
-  const checkpointSchema = messageSchema?.fields.find(field => field.localName === 'cascadeConfig')?.message
-    ?.fields.find(field => field.localName === 'checkpointConfig')?.message;
-  const createMessage = nativeGlobals.find(value => typeof value === 'function' && (() => {
-    const source = Function.prototype.toString.call(value);
-    return ['Object.create', '$typeName', '.members', '.localName', '.typeName', '.fieldKind'].every(part => source.includes(part));
-  })());
-  const createCheckpoint = checkpointSchema && createMessage ? () => createMessage(checkpointSchema) : null;
   const copyMessage = (message, changes) => Object.assign(Object.create(Object.getPrototypeOf(message)), message, changes);
   function quotaFamily(label) {
     if (/gemini/i.test(label ?? '')) return 'gemini';
@@ -1558,7 +2695,7 @@
       ? '已接入后端，后续新消息使用已保存设置。'
       : '设置已保存，原生上下文服务尚未接入。');
     if (!view.pending && view.customLimit === null && view.defaultLimit === null) {
-      messages.push('后端默认额度未知，运行中或排队消息暂不能明确恢复默认。');
+      messages.push('后端默认上下文上限未知，正在运行或排队中的消息暂无法恢复为默认值。');
     }
     view.message = messages.filter(Boolean).join('；');
     return view;
@@ -1604,6 +2741,90 @@
       }
     }
   }
+  function timestampMs(ts) {
+    if (ts == null) return null;
+    if (typeof ts === 'number') return Number.isFinite(ts) && ts > 0 ? Math.round(ts) : null;
+    if (typeof ts === 'string') {
+      const parsed = Date.parse(ts);
+      return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
+    }
+    if (typeof ts === 'object' && (ts.seconds !== undefined || ts.nanos !== undefined)) {
+      const ms = Number(ts.seconds ?? 0) * 1000 + Number(ts.nanos ?? 0) / 1000000;
+      return Number.isFinite(ms) && ms > 0 ? Math.round(ms) : null;
+    }
+    return null;
+  }
+  function sanitizeToolName(name) {
+    if (typeof name !== 'string') return null;
+    const trimmed = name.trim();
+    return trimmed ? trimmed.slice(0, 64) : null;
+  }
+  function mergeUniqueStrings(a, b, limit = 12) {
+    if (!a?.length && !b?.length) return [];
+    const seen = new Set();
+    const out = [];
+    for (const list of [a, b]) {
+      if (!list) continue;
+      for (let i = 0; i < list.length && out.length < limit; i++) {
+        const item = list[i];
+        if (typeof item === 'string' && item && !seen.has(item)) {
+          seen.add(item); out.push(item);
+        }
+      }
+    }
+    return out;
+  }
+  function sameStringArray(a, b) {
+    if (a === b) return true;
+    const la = a?.length ?? 0, lb = b?.length ?? 0;
+    if (la !== lb) return false;
+    for (let i = 0; i < la; i++) if (a[i] !== b[i]) return false;
+    return true;
+  }
+  function extractStepInfo(step) {
+    if (!step || typeof step !== 'object') return null;
+    const meta = step.metadata;
+    const finishedAtMs = meta?.finishedGeneratingAt != null ? timestampMs(meta.finishedGeneratingAt) : null;
+    const stepVal = step.step?.value;
+    const hasRawTools = Boolean(
+      meta?.toolCall?.name ||
+      meta?.toolCalls?.length ||
+      stepVal?.toolCall?.name ||
+      stepVal?.toolName ||
+      step.toolCall?.name
+    );
+    const stepCase = step.step?.case;
+    const stepType = step.type;
+    let isCompaction = meta?.isCompaction === true || meta?.compaction === true ||
+      (typeof stepCase === 'string' && /compact|checkpoint/i.test(stepCase)) ||
+      (typeof stepType === 'string' && /compact|checkpoint/i.test(stepType));
+    if (finishedAtMs === null && !hasRawTools && !isCompaction) return null;
+    let tools = null;
+    if (hasRawTools) {
+      tools = [];
+      const pushTool = name => {
+        const clean = sanitizeToolName(name);
+        if (clean && !tools.includes(clean) && tools.length < 12) tools.push(clean);
+      };
+      pushTool(meta?.toolCall?.name);
+      if (Array.isArray(meta?.toolCalls)) {
+        for (let i = 0; i < meta.toolCalls.length; i++) {
+          const tc = meta.toolCalls[i];
+          pushTool(tc?.name ?? tc?.toolName);
+        }
+      }
+      pushTool(stepVal?.toolCall?.name);
+      pushTool(stepVal?.toolName);
+      pushTool(step.toolCall?.name);
+      if (!isCompaction && tools.length) {
+        for (let i = 0; i < tools.length; i++) {
+          if (/compact|checkpoint/i.test(tools[i])) { isCompaction = true; break; }
+        }
+      }
+    }
+    if (finishedAtMs === null && (!tools || !tools.length) && !isCompaction) return null;
+    return {finishedAtMs, tools: tools ?? [], isCompaction};
+  }
   function usageTotal(usage) {
     if (!usage) return null;
     const input = count(usage.inputTokens), output = count(usage.outputTokens), cache = count(usage.cacheReadTokens ?? 0);
@@ -1621,26 +2842,82 @@
   function usageParts(usage) {
     if (!usage) return null;
     const input = count(usage.inputTokens), output = count(usage.outputTokens), cache = count(usage.cacheReadTokens ?? 0);
-    return input === null || output === null || cache === null ? null : {input, output, cache};
+    if (input === null || output === null || cache === null) return null;
+    const cacheWrite = count(usage.cacheCreationInputTokens ?? usage.cacheWriteTokens ?? usage.cacheCreationTokens ?? 0) ?? 0;
+    const thinking = count(usage.thinkingOutputTokens ?? usage.thinkingTokens ?? 0) ?? 0;
+    const rawResponse = usage.responseOutputTokens ?? usage.responseTokens;
+    const responseOutput = rawResponse !== undefined && rawResponse !== null
+      ? (count(rawResponse) ?? 0)
+      : Math.max(0, output - thinking);
+    return {input, output, cache, cacheWrite, thinking, responseOutput};
   }
-  function modelMetrics(generator) {
-    const meta = generator?.metadata?.case === 'chatModel' ? generator.metadata.value : null;
-    if (!meta) return null;
+  function modelMetrics(generator, history = null, modelsMap = null) {
+    const metaCase = generator?.metadata?.case ?? null;
+    const meta = generator?.metadata?.value ?? null;
+    if (!meta || typeof meta !== 'object') return null;
+    const retryList = Array.isArray(meta.retryInfos) ? meta.retryInfos : [];
     // Match native d7: a generator contributes one selected usage, never both
     // its top-level usage and the repeated retry snapshots.
-    const selected = [...(meta.retryInfos ?? [])].reverse().find(retry => retry.usage)?.usage ?? meta.usage;
+    const selected = [...retryList].reverse().find(retry => retry?.usage)?.usage ?? meta.usage ?? null;
+    const parts = usageParts(selected);
+    const modelId = meta.model ?? selected?.model ?? generator.plannerConfig?.planModel ?? null;
+    const responseModel = typeof meta.responseModel === 'string' && meta.responseModel.trim() ? meta.responseModel.trim() : null;
+    const displayName = typeof meta.modelDisplayName === 'string' && meta.modelDisplayName.trim() ? meta.modelDisplayName.trim() : null;
+    if (metaCase !== 'chatModel' && !parts && modelId === null && !displayName && !responseModel) return null;
     const duration = value => value ? count(Number(value.seconds ?? 0) * 1000 + Number(value.nanos ?? 0) / 1000000) : null;
-    const parts = usageParts(selected), streamingMs = duration(meta.streamingDuration), ttftMs = duration(meta.timeToFirstToken);
-    return {parts, ttftMs, streamingMs};
+    const streamingMs = duration(meta.streamingDuration), ttftMs = duration(meta.timeToFirstToken);
+    const stepIndices = Array.isArray(generator.stepIndices) ? generator.stepIndices.map(Number).filter(Number.isInteger) : [];
+    let stepFinishedAtMs = null, stepTools = [], stepCompaction = false;
+    const stepDetails = history?.state?.stepDetails;
+    if (stepDetails?.size && stepIndices.length) {
+      for (const stepIndex of stepIndices) {
+        const info = stepDetails.get(stepIndex);
+        if (!info) continue;
+        if (info.finishedAtMs !== null && (stepFinishedAtMs === null || info.finishedAtMs > stepFinishedAtMs)) stepFinishedAtMs = info.finishedAtMs;
+        if (info.tools?.length) stepTools = mergeUniqueStrings(stepTools, info.tools);
+        if (info.isCompaction) stepCompaction = true;
+      }
+    }
+    const isChatModel = metaCase === 'chatModel';
+    const isCompaction = stepCompaction || meta.isCompaction === true || meta.compaction === true ||
+      (typeof metaCase === 'string' && /compact|checkpoint|summar/i.test(metaCase)) ||
+      /compact|checkpoint/i.test(String(meta.callPurpose ?? meta.purpose ?? meta.kind ?? ''));
+    const kind = isCompaction ? 'compaction' : isChatModel ? 'chat' : 'background';
+    const metaFinishedAtMs = timestampMs(meta.finishedGeneratingAt ?? meta.finishedAt ?? meta.completedAt ?? meta.endTime ?? meta.timestamp ?? meta.createdAt);
+    const finishedAtMs = stepFinishedAtMs ?? metaFinishedAtMs ?? null;
+    const finishedAtSource = stepFinishedAtMs !== null ? 'step' : metaFinishedAtMs !== null ? 'meta' : null;
+    const ctxMeta = meta.chatStartMetadata?.contextWindowMetadata;
+    const contextUsed = count(ctxMeta?.estimatedTokensUsed);
+    const contextMax = positive(ctxMeta?.maxContextTokens);
+    const catalogLabel = modelId !== null ? modelsMap?.get(String(modelId))?.label ?? null : null;
+    const modelLabel = displayName || catalogLabel || responseModel || null;
+    return {
+      parts, metaCase, isChatModel, kind, modelId, modelLabel, responseModel,
+      retries:retryList.length, ttftMs, streamingMs,
+      finishedAtMs, finishedAtSource, contextUsed, contextMax,
+      stepIndices, tools:stepTools
+    };
+  }
+  function metricsPayload(metrics) {
+    return {
+      ...(metrics.parts ?? {}),
+      ttftMs:metrics.ttftMs, streamingMs:metrics.streamingMs,
+      isChatModel:metrics.isChatModel, kind:metrics.kind, modelId:metrics.modelId, modelLabel:metrics.modelLabel, responseModel:metrics.responseModel,
+      retries:metrics.retries, finishedAtMs:metrics.finishedAtMs, finishedAtSource:metrics.finishedAtSource,
+      contextUsed:metrics.contextUsed, contextMax:metrics.contextMax,
+      stepIndices:metrics.stepIndices, tools:metrics.tools
+    };
   }
   function historyStats(history) {
     if (!history.historyStats) {
-      const totals = {input:0, output:0, cache:0};
-      for (const parts of history.usageHistory.values()) for (const key of ['input', 'output', 'cache']) totals[key] += parts[key];
-      const replies = [...history.usageHistory].filter(([, value]) => value.tps !== null && value.tps !== undefined)
-        .sort((a, b) => b[0] - a[0]).slice(0, 10).map(([, value]) => value);
+      if (!history.recentTimed) {
+        history.recentTimed = [...history.usageHistory]
+          .filter(([, value]) => value.isChatModel !== false && value.tps !== null && value.tps !== undefined)
+          .sort((a, b) => b[0] - a[0]).slice(0, 10);
+      }
+      const replies = history.recentTimed.map(([, value]) => value);
       const average = values => values.length ? values.reduce((sum, value) => sum + value, 0) / values.length : null;
-      history.historyStats = {totals,
+      history.historyStats = {totals:{...history.usageTotals},
         ttftMs:average(replies.map(value => value.ttftMs).filter(value => value !== null && value !== undefined)),
         tps:average(replies.map(value => value.tps)), samples:replies.length};
     }
@@ -1690,26 +2967,254 @@
     return instance.lastSubagentMetrics;
   }
   function storeUsage(instance, index, values, fromStep = false) {
-    const previous = instance.usageHistory.get(index), next = {...previous, ...values};
+    const previous = instance.usageHistory.get(index);
+    const next = {
+      input:previous?.input ?? 0,
+      output:previous?.output ?? 0,
+      cache:previous?.cache ?? 0,
+      cacheWrite:previous?.cacheWrite ?? 0,
+      thinking:previous?.thinking ?? 0,
+      responseOutput:previous?.responseOutput ?? 0,
+      fromStep:previous?.fromStep ?? false,
+      ttftMs:previous?.ttftMs ?? null,
+      streamingMs:previous?.streamingMs ?? null,
+      tps:previous?.tps ?? null,
+      modelId:previous?.modelId ?? null,
+      modelLabel:previous?.modelLabel ?? null,
+      responseModel:previous?.responseModel ?? null,
+      isChatModel:previous?.isChatModel ?? true,
+      kind:previous?.kind ?? 'chat',
+      retries:previous?.retries ?? 0,
+      finishedAtMs:previous?.finishedAtMs ?? null,
+      finishedAtSource:previous?.finishedAtSource ?? null,
+      contextUsed:previous?.contextUsed ?? null,
+      contextMax:previous?.contextMax ?? null,
+      stepIndices:previous?.stepIndices ?? [],
+      tools:previous?.tools ?? [],
+      seq:previous?.seq ?? ++usageSeq,
+    };
+    const keepStepCounters = !fromStep && previous?.fromStep;
     if (fromStep) next.fromStep = true;
-    else if (previous?.fromStep) {
-      for (const key of ['input', 'output', 'cache']) next[key] = previous[key];
+    if (!keepStepCounters) {
+      if (values.input !== undefined) next.input = values.input;
+      if (values.output !== undefined) next.output = values.output;
+      if (values.cache !== undefined) next.cache = values.cache;
     }
+    if (values.cacheWrite !== undefined && (!keepStepCounters || values.cacheWrite > next.cacheWrite)) next.cacheWrite = values.cacheWrite;
+    if (values.thinking !== undefined && (!keepStepCounters || values.thinking > next.thinking)) next.thinking = values.thinking;
+    if (values.responseOutput !== undefined && !keepStepCounters) next.responseOutput = values.responseOutput;
+    else if (next.output >= 0) next.responseOutput = Math.max(0, next.output - next.thinking);
+    if (values.modelId !== undefined && values.modelId !== null) next.modelId = values.modelId;
+    if (values.modelLabel) next.modelLabel = values.modelLabel;
+    if (values.responseModel) next.responseModel = values.responseModel;
+    if (values.isChatModel !== undefined) next.isChatModel = Boolean(values.isChatModel);
+    else if (previous?.isChatModel === undefined && values.kind === 'background') next.isChatModel = false;
+    if (values.kind === 'compaction' || previous?.kind === 'compaction') next.kind = 'compaction';
+    else if (values.kind) next.kind = values.kind;
+    if (typeof values.retries === 'number' && values.retries > next.retries) next.retries = values.retries;
+    if (values.contextUsed !== undefined && values.contextUsed !== null) next.contextUsed = values.contextUsed;
+    if (values.contextMax !== undefined && values.contextMax !== null) next.contextMax = values.contextMax;
+    if (values.stepIndices?.length) next.stepIndices = [...values.stepIndices];
+    if (values.tools?.length) next.tools = mergeUniqueStrings(next.tools, values.tools);
     // PROD_UI may omit timing already received from the metadata endpoint.
-    if (next.ttftMs == null) next.ttftMs = previous?.ttftMs ?? null;
-    if (!(next.streamingMs > 0)) next.streamingMs = previous?.streamingMs ?? next.streamingMs;
+    if (values.ttftMs != null) next.ttftMs = values.ttftMs;
+    if (values.streamingMs > 0) next.streamingMs = values.streamingMs;
+    else if (next.streamingMs === null && values.streamingMs !== undefined) next.streamingMs = values.streamingMs;
     // Recompute from the selected counters, including time before the first stream event.
     next.tps = next.streamingMs > 0 && next.ttftMs !== null && next.output > 0
       ? next.output * 1000 / (next.ttftMs + next.streamingMs) : null;
-    if (previous && ['input', 'output', 'cache', 'fromStep', 'ttftMs', 'streamingMs', 'tps'].every(key => previous[key] === next[key])) return;
+    if (values.finishedAtSource === 'step' && values.finishedAtMs > 0) {
+      next.finishedAtMs = values.finishedAtMs; next.finishedAtSource = 'step';
+    } else if (values.finishedAtMs > 0 && next.finishedAtSource !== 'step') {
+      next.finishedAtMs = values.finishedAtMs; next.finishedAtSource = values.finishedAtSource ?? 'meta';
+    } else if (next.finishedAtMs === null && fromStep && values.finished === true) {
+      next.finishedAtMs = Date.now(); next.finishedAtSource = 'observed';
+    }
+
+    const scalarFields = ['input', 'output', 'cache', 'cacheWrite', 'thinking', 'responseOutput', 'fromStep',
+      'ttftMs', 'streamingMs', 'tps', 'modelId', 'modelLabel', 'responseModel', 'isChatModel', 'kind', 'retries',
+      'finishedAtMs', 'contextUsed', 'contextMax'];
+    const stepIndicesChanged = !sameStringArray(previous?.stepIndices, next.stepIndices);
+    if (previous && scalarFields.every(key => previous[key] === next[key]) &&
+        sameStringArray(previous.tools, next.tools) && !stepIndicesChanged) return;
+
+    if (stepIndicesChanged) {
+      if (previous?.stepIndices?.length) {
+        for (let i = 0; i < previous.stepIndices.length; i++) {
+          const oldStep = previous.stepIndices[i];
+          if (instance.stepIndexMap.get(oldStep) === index) instance.stepIndexMap.delete(oldStep);
+        }
+      }
+      if (next.stepIndices?.length) {
+        for (let i = 0; i < next.stepIndices.length; i++) {
+          instance.stepIndexMap.set(next.stepIndices[i], index);
+        }
+      }
+    }
+
+    const prevCounted = Boolean(previous) && previous.isChatModel !== false;
+    const nextCounted = next.isChatModel !== false;
+    for (const key of ['input', 'output', 'cache']) {
+      const prevValue = prevCounted ? (previous[key] ?? 0) : 0;
+      const nextValue = nextCounted ? (next[key] ?? 0) : 0;
+      if (prevValue !== nextValue) instance.usageTotals[key] += nextValue - prevValue;
+    }
+    if (nextCounted) {
+      if (instance.mainLastIndex !== -2) {
+        if (index > instance.mainLastIndex) {
+          instance.mainPrevIndex = instance.mainLastIndex;
+          instance.mainPrevEntry = instance.mainLastEntry;
+          instance.mainLastIndex = index;
+          instance.mainLastEntry = next;
+        } else if (index === instance.mainLastIndex) {
+          instance.mainLastEntry = next;
+        } else if (index > instance.mainPrevIndex) {
+          instance.mainPrevIndex = index;
+          instance.mainPrevEntry = next;
+        } else if (index === instance.mainPrevIndex) {
+          instance.mainPrevEntry = next;
+        }
+      }
+      if (instance.mainLastFinishedAtMs !== undefined) {
+        if (next.finishedAtMs > 0) {
+          if (instance.mainLastFinishedAtMs === null || next.finishedAtMs > instance.mainLastFinishedAtMs) {
+            instance.mainLastFinishedAtMs = next.finishedAtMs;
+          } else if (prevCounted && previous.finishedAtMs === instance.mainLastFinishedAtMs && next.finishedAtMs < previous.finishedAtMs) {
+            instance.mainLastFinishedAtMs = undefined;
+          }
+        } else if (prevCounted && previous.finishedAtMs === instance.mainLastFinishedAtMs && previous.finishedAtMs > 0) {
+          instance.mainLastFinishedAtMs = undefined;
+        }
+      }
+    } else if (prevCounted) {
+      if (index === instance.mainLastIndex || index === instance.mainPrevIndex) {
+        instance.mainLastIndex = -2;
+        instance.mainLastEntry = null;
+        instance.mainPrevIndex = -1;
+        instance.mainPrevEntry = null;
+      }
+      if (previous.finishedAtMs > 0 && previous.finishedAtMs === instance.mainLastFinishedAtMs) {
+        instance.mainLastFinishedAtMs = undefined;
+      }
+    }
+    if (instance.recentTimed) {
+      const pos = instance.recentTimed.findIndex(([entryIndex]) => entryIndex === index);
+      const timed = nextCounted && next.tps !== null && next.tps !== undefined;
+      if (pos !== -1) {
+        if (timed) instance.recentTimed[pos] = [index, next];
+        else instance.recentTimed = null;
+      } else if (timed && (instance.recentTimed.length < 10 || index > instance.recentTimed[instance.recentTimed.length - 1][0])) {
+        let insert = instance.recentTimed.findIndex(([entryIndex]) => index > entryIndex);
+        if (insert === -1) insert = instance.recentTimed.length;
+        instance.recentTimed.splice(insert, 0, [index, next]);
+        if (instance.recentTimed.length > 10) instance.recentTimed.pop();
+      }
+    }
     instance.usageHistory.set(index, next); instance.historyStats = null; instance.usageRevision++;
   }
   function captureUsage(instance, state) {
     const record = instance.record, usage = state?.usage;
     if (record && usage?.parts && record.steps.includes(usage.step) &&
         (usage.model === undefined || String(usage.model) === String(record.model))) {
-      storeUsage(instance, record.generation - 1, usage.parts, true);
+      const targetIndex = record.generation - 1;
+      const stepInfo = state?.stepDetails?.get(usage.step);
+      const existing = instance.usageHistory.get(targetIndex);
+      const parts = usage.parts;
+      let unchanged = false;
+      if (existing && existing.fromStep === true &&
+          existing.input === parts.input && existing.output === parts.output && existing.cache === parts.cache &&
+          existing.cacheWrite === parts.cacheWrite && existing.thinking === parts.thinking &&
+          existing.responseOutput === parts.responseOutput &&
+          (!stepInfo?.isCompaction || existing.kind === 'compaction')) {
+        const finishedSame = usage.finishedAtMs
+          ? (existing.finishedAtSource === 'step' && existing.finishedAtMs === usage.finishedAtMs)
+          : !(usage.finished === true && existing.finishedAtMs === null);
+        if (finishedSame) {
+          unchanged = true;
+          if (stepInfo?.tools?.length && existing.tools.length < 12) {
+            for (let i = 0; i < stepInfo.tools.length; i++) {
+              if (!existing.tools.includes(stepInfo.tools[i])) { unchanged = false; break; }
+            }
+          }
+        }
+      }
+      if (!unchanged) {
+        storeUsage(instance, targetIndex, {
+          ...parts,
+          finished:usage.finished,
+          ...(usage.finishedAtMs ? {finishedAtMs:usage.finishedAtMs, finishedAtSource:'step'} : {}),
+          ...(stepInfo?.tools?.length ? {tools:stepInfo.tools} : {}),
+          ...(stepInfo?.isCompaction ? {kind:'compaction'} : {}),
+        }, true);
+      }
     }
+    const stepDetails = state?.stepDetails;
+    if (stepDetails?.size && instance.stepIndexMap.size) {
+      let touchedEntries = null;
+      for (const [stepIdx, info] of stepDetails) {
+        const entryIndex = instance.stepIndexMap.get(stepIdx);
+        if (entryIndex === undefined) continue;
+        const entry = instance.usageHistory.get(entryIndex);
+        if (!entry) continue;
+        const needsFinished = info.finishedAtMs !== null &&
+          (entry.finishedAtSource !== 'step' || info.finishedAtMs > (entry.finishedAtMs ?? 0));
+        let needsTools = false;
+        if (info.tools?.length && entry.tools.length < 12) {
+          for (let i = 0; i < info.tools.length; i++) {
+            if (!entry.tools.includes(info.tools[i])) { needsTools = true; break; }
+          }
+        }
+        const needsCompaction = info.isCompaction && entry.kind !== 'compaction';
+        if (!needsFinished && !needsTools && !needsCompaction) continue;
+        if (!touchedEntries) touchedEntries = new Map();
+        let agg = touchedEntries.get(entryIndex);
+        if (!agg) {
+          agg = {finishedAtMs:null, tools:null, isCompaction:false};
+          touchedEntries.set(entryIndex, agg);
+        }
+        if (needsFinished && (agg.finishedAtMs === null || info.finishedAtMs > agg.finishedAtMs)) {
+          agg.finishedAtMs = info.finishedAtMs;
+        }
+        if (needsTools) {
+          agg.tools = agg.tools ? mergeUniqueStrings(agg.tools, info.tools) : info.tools;
+        }
+        if (needsCompaction) agg.isCompaction = true;
+      }
+      if (touchedEntries) {
+        for (const [entryIndex, agg] of touchedEntries) {
+          storeUsage(instance, entryIndex, {
+            ...(agg.finishedAtMs !== null ? {finishedAtMs:agg.finishedAtMs, finishedAtSource:'step'} : {}),
+            ...(agg.tools?.length ? {tools:agg.tools} : {}),
+            ...(agg.isCompaction ? {kind:'compaction'} : {}),
+          }, false);
+        }
+      }
+    }
+  }
+  function scanSteps(steps, start) {
+    const len = steps.length;
+    if (len === 0) return {latestUsage:null, stepDetails:emptyStepDetails};
+    let latestUsage = null;
+    let stepDetails = null;
+    for (let i = len - 1; i >= 0; i--) {
+      const stepIndex = start + i;
+      const step = steps[i];
+      const info = extractStepInfo(step);
+      if (info) {
+        if (!stepDetails) stepDetails = new Map();
+        stepDetails.set(stepIndex, info);
+      }
+      if (latestUsage === null) {
+        const metadata = step?.metadata, usage = metadata?.modelUsage, total = usageTotal(usage);
+        if (total !== null) {
+          const finishedAt = metadata.finishedGeneratingAt;
+          const finishedAtMs = timestampMs(finishedAt);
+          const finished = Number(finishedAt?.seconds ?? 0) > 0 || Number(finishedAt?.nanos ?? 0) > 0;
+          latestUsage = {step:stepIndex, total, model:usage.model, parts:usageParts(usage), finished, finishedAtMs};
+        }
+      }
+    }
+    return {latestUsage, stepDetails:stepDetails ?? emptyStepDetails};
   }
   function scalarState(state) {
     const slice = state?.trajectorySlice ?? {};
@@ -1717,16 +3222,7 @@
     const generator = metas[metas.length - 1];
     const steps = slice.stepsInSlice ?? [];
     const start = count(slice.stepsSlice?.startIndex) ?? Math.max(0, (count(slice.totalStepsLength) ?? steps.length) - steps.length);
-    let latestUsage = null;
-    for (let i = steps.length - 1; i >= 0; i--) {
-      const metadata = steps[i].metadata, usage = metadata?.modelUsage, total = usageTotal(usage);
-      if (total !== null) {
-        const finishedAt = metadata.finishedGeneratingAt;
-        const finished = Number(finishedAt?.seconds ?? 0) > 0 || Number(finishedAt?.nanos ?? 0) > 0;
-        latestUsage = {step:start + i, total, model:usage.model, parts:usageParts(usage), finished};
-        break;
-      }
-    }
+    const {latestUsage, stepDetails} = scanSteps(steps, start);
     const costParts = section => {
       if (!section || !(section.input || section.cacheRead || section.output)) return null;
       const parts = {input:count(section.input?.tokens ?? 0), cache:count(section.cacheRead?.tokens ?? 0), output:count(section.output?.tokens ?? 0)};
@@ -1734,7 +3230,7 @@
     };
     return {id:state?.conversationId, trajectoryId:slice.trajectoryId || null, generation:count(slice.totalGeneratorMetadataLength) ?? 0,
       stepCount:count(slice.totalStepsLength) ?? steps.length,
-      generator, usage:latestUsage, idle:state?.fullyIdle === true, hasTrajectory:Boolean(state?.trajectorySlice),
+      generator, usage:latestUsage, stepDetails, idle:state?.fullyIdle === true, hasTrajectory:Boolean(state?.trajectorySlice),
       cost:costParts(state?.costSummary?.total?.cumulativeTotal), subagentCost:costParts(state?.costSummary?.total?.subagent)};
   }
   function disposeSubscription(subscription) {
@@ -1744,7 +3240,9 @@
   function createHistory() {
     return {state:null, record:null, revision:0, disposed:false,
       wanted:null, requested:null, completedRequest:null, requestedKeys:new Set(), requestBase:null, inFlight:false,
-      usageHistory:new Map(), usageRevision:0, historyNext:0, historyReady:false, historyStats:null,
+      usageHistory:new Map(), stepIndexMap:new Map(), usageTotals:{input:0, output:0, cache:0}, recentTimed:[], usageRevision:0,
+      mainLastIndex:-1, mainLastEntry:null, mainPrevIndex:-1, mainPrevEntry:null, mainLastFinishedAtMs:null,
+      historyNext:0, historyReady:false, historyStats:null,
       cacheClient:null, cacheId:null, cachedSnapshot:null, cachedUsageRevision:-1,
       trajectoryId:null, knownGeneration:null, lastMetrics:null, lastSubagentMetrics:null};
   }
@@ -1752,11 +3250,40 @@
     history.revision++;
     history.state = history.record = history.wanted = history.requested = history.completedRequest = history.requestBase = null;
     history.requestedKeys.clear(); history.inFlight = false;
-    history.usageHistory.clear(); history.usageRevision = 0;
+    history.usageHistory.clear(); history.stepIndexMap.clear();
+    history.usageTotals = {input:0, output:0, cache:0}; history.recentTimed = []; history.usageRevision = 0;
+    history.mainLastIndex = -1; history.mainLastEntry = null;
+    history.mainPrevIndex = -1; history.mainPrevEntry = null;
+    history.mainLastFinishedAtMs = null;
     history.historyNext = 0; history.historyReady = false; history.historyStats = null;
     history.cacheClient = history.cacheId = history.cachedSnapshot = history.trajectoryId = history.knownGeneration = null;
     history.cachedUsageRevision = -1;
     history.lastMetrics = history.lastSubagentMetrics = null;
+    if ('lastDetailsVersionKey' in history) {
+      history.lastDetailsVersionKey = null;
+      history.lastDetailsKey = null;
+      history.lastDetails = null;
+    }
+  }
+  function rebuildMainCacheTrack(history) {
+    let lastIdx = -1, lastEntry = null, prevIdx = -1, prevEntry = null, maxFinished = null;
+    for (const [idx, entry] of history.usageHistory) {
+      if (entry.isChatModel === false) continue;
+      if (idx > lastIdx) {
+        prevIdx = lastIdx; prevEntry = lastEntry;
+        lastIdx = idx; lastEntry = entry;
+      } else if (idx > prevIdx) {
+        prevIdx = idx; prevEntry = entry;
+      }
+      if (entry.finishedAtMs > 0 && (maxFinished === null || entry.finishedAtMs > maxFinished)) {
+        maxFinished = entry.finishedAtMs;
+      }
+    }
+    history.mainLastIndex = lastIdx;
+    history.mainLastEntry = lastEntry;
+    history.mainPrevIndex = prevIdx;
+    history.mainPrevEntry = prevEntry;
+    history.mainLastFinishedAtMs = maxFinished;
   }
   function completeHistory(history) {
     const state = history.state;
@@ -1765,12 +3292,32 @@
   function numericHistory(values) {
     // A step snapshot wins only during its current attachment. Its fromStep
     // flag must not hide the final metadata of a call completed while away.
-    return new Map([...values].map(([index,{fromStep,...parts}]) => [index,{...parts}]));
+    return new Map([...values].map(([index,{fromStep, tools, stepIndices, ...parts}]) => [index,{
+      ...parts,
+      tools:tools?.length ? [...tools] : [],
+      stepIndices:stepIndices?.length ? [...stepIndices] : [],
+    }]));
+  }
+  const MAX_HISTORY_CACHE = 64;
+  function getCachedHistory(cache, id) {
+    if (!cache || !cache.has(id)) return undefined;
+    const value = cache.get(id);
+    cache.delete(id);
+    cache.set(id, value);
+    return value;
+  }
+  function setCachedHistory(cache, id, value) {
+    if (cache.has(id)) cache.delete(id);
+    cache.set(id, value);
+    while (cache.size > MAX_HISTORY_CACHE) {
+      const oldest = cache.keys().next().value;
+      cache.delete(oldest);
+    }
   }
   function restoreHistory(instance, history, next) {
     const id = next.id && next.id !== '_new' ? next.id : null;
     const cache = instance.client && id ? clientCache(instance.client).histories : null;
-    let saved = cache?.get(id);
+    let saved = getCachedHistory(cache, id);
     const replaced = next.hasTrajectory && (
       (next.trajectoryId && (history.trajectoryId || saved?.trajectoryId) && next.trajectoryId !== (history.trajectoryId || saved?.trajectoryId)) ||
       next.generation < (history.knownGeneration ?? saved?.generation ?? next.generation));
@@ -1782,6 +3329,22 @@
       history.cacheClient = instance.client; history.cacheId = id;
       if (saved) {
         history.usageHistory = numericHistory(saved.usageHistory);
+        history.stepIndexMap.clear();
+        for (const [entryIndex, entry] of history.usageHistory) {
+          if (entry.stepIndices?.length) {
+            for (let i = 0; i < entry.stepIndices.length; i++) {
+              history.stepIndexMap.set(entry.stepIndices[i], entryIndex);
+            }
+          }
+        }
+        rebuildMainCacheTrack(history);
+        if (saved.usageTotals) history.usageTotals = {...saved.usageTotals};
+        else {
+          const totals = {input:0, output:0, cache:0};
+          for (const parts of history.usageHistory.values()) if (parts.isChatModel !== false) for (const key of ['input', 'output', 'cache']) totals[key] += parts[key];
+          history.usageTotals = totals;
+        }
+        history.recentTimed = saved.recentTimed ? saved.recentTimed.map(([entryIndex, parts]) => [entryIndex, {...parts}]) : null;
         history.historyNext = saved.historyNext; history.historyReady = saved.historyReady;
         history.trajectoryId = saved.trajectoryId; history.knownGeneration = saved.generation;
         history.lastMetrics = saved.metrics ? {...saved.metrics} : saved.historyReady && saved.historyNext >= saved.generation
@@ -1800,15 +3363,37 @@
     const cache = clientCache(history.cacheClient).histories, previous = cache.get(history.cacheId);
     if (previous && (previous.generation > history.knownGeneration ||
       previous.generation === history.knownGeneration && previous.historyNext > history.historyNext)) return;
-    const usageHistory = previous === history.cachedSnapshot && history.cachedUsageRevision === history.usageRevision
-      ? previous.usageHistory : numericHistory(history.usageHistory);
-    const saved = {generation:history.knownGeneration,trajectoryId:history.trajectoryId,usageHistory,
+    const reused = previous === history.cachedSnapshot && history.cachedUsageRevision === history.usageRevision;
+    const usageHistory = reused ? previous.usageHistory : numericHistory(history.usageHistory);
+    const usageTotals = reused && previous.usageTotals ? previous.usageTotals : {...history.usageTotals};
+    const recentTimed = reused && previous.recentTimed !== undefined ? previous.recentTimed
+      : history.recentTimed ? history.recentTimed.map(([entryIndex, {fromStep, ...parts}]) => [entryIndex, {...parts}]) : null;
+    const saved = {generation:history.knownGeneration,trajectoryId:history.trajectoryId,usageHistory,usageTotals,recentTimed,
       historyNext:history.historyNext,historyReady:history.historyReady,
       metrics:history.lastMetrics ? {...history.lastMetrics} : previous?.metrics ?? null,
       subagentMetrics:history.lastSubagentMetrics ? {...history.lastSubagentMetrics} : null,
       settledRevision:history.settledRevision};
-    cache.set(history.cacheId,saved);
+    setCachedHistory(cache, history.cacheId, saved);
     history.cachedSnapshot = saved; history.cachedUsageRevision = history.usageRevision;
+  }
+  function sameMetricsSummary(a, b) {
+    if (a === b) return true;
+    if (!a || !b) return false;
+    return a.count === b.count && a.ttftMs === b.ttftMs && a.tps === b.tps && a.samples === b.samples &&
+      a.inputTokens === b.inputTokens && a.outputTokens === b.outputTokens &&
+      a.conversationTokens === b.conversationTokens && a.cacheHitRate === b.cacheHitRate;
+  }
+  function maybeCacheHistory(history) {
+    if (history.disposed || !history.cacheClient || !history.cacheId || !history.state?.hasTrajectory) return;
+    const prev = history.cachedSnapshot;
+    if (prev && history.cachedUsageRevision === history.usageRevision &&
+        prev.generation === history.knownGeneration &&
+        prev.historyNext === history.historyNext &&
+        prev.historyReady === history.historyReady &&
+        prev.settledRevision === history.settledRevision &&
+        sameMetricsSummary(prev.metrics, history.lastMetrics) &&
+        sameMetricsSummary(prev.subagentMetrics, history.lastSubagentMetrics)) return;
+    cacheHistory(history);
   }
   function detachSubagent(child) {
     disposeSubscription(child.subscription);
@@ -1822,10 +3407,48 @@
   function releaseSubagents(instance) {
     for (const child of instance.subagents.values()) releaseSubagent(child);
     instance.subagents.clear();
+    instance.subagentSummaryKeys.clear();
+    instance.activeSubagentSlots.clear();
+    instance.subagentQueue.length = 0;
+    instance.subagentQueued.clear();
   }
   function subagentRevision(summary) {
     return summary ? [summary.trajectoryId ?? '', summary.stepCount ?? '',
       summary.lastModifiedTime?.seconds ?? '', summary.lastModifiedTime?.nanos ?? ''].join(':') : null;
+  }
+  function subagentSummaryKey(summary) {
+    return summary ? `${summary.notFullyIdle ? 1 : 0}:${subagentRevision(summary)}` : null;
+  }
+  const emptyDescendantIds = new Set();
+  function descendantIds(summaries, rootId) {
+    const byParent = summaries?.indexes?.byParent;
+    if (!rootId || !byParent || !byParent[rootId]) return emptyDescendantIds;
+    const descendants = new Set(), visited = new Set([rootId]), pending = [rootId];
+    while (pending.length) {
+      for (const childId of Object.keys(byParent[pending.pop()] ?? {})) {
+        if (visited.has(childId)) continue;
+        visited.add(childId); descendants.add(childId); pending.push(childId);
+      }
+    }
+    return descendants;
+  }
+  function summaryAffectsInstance(instance) {
+    const id = instance.state?.id;
+    if (!id || id === '_new') return false;
+    const summaries = instance.summaryStore?.getState?.().trajectorySummaries;
+    const summariesMap = summaries?.summaries ?? null;
+    const byParent = summaries?.indexes?.byParent ?? null;
+    if (summariesMap === instance.lastSummariesMap && byParent === instance.lastByParent && id === instance.lastSummariesId) return false;
+    const descendants = descendantIds(summaries, id);
+    if (descendants.size !== instance.subagents.size) return true;
+    for (const childId of descendants) {
+      if (!instance.subagents.has(childId)) return true;
+      if (instance.subagentSummaryKeys.get(childId) !== subagentSummaryKey(summariesMap?.[childId])) return true;
+    }
+    instance.lastSummariesMap = summariesMap;
+    instance.lastByParent = byParent;
+    instance.lastSummariesId = id;
+    return false;
   }
   function settleSubagent(instance, child) {
     if (!child.state?.hasTrajectory || !child.state.idle) return;
@@ -1848,7 +3471,7 @@
     cacheHistory(child);
   }
   function restoredSubagent(instance, id, summary) {
-    const saved = instance.client && clientCache(instance.client).histories.get(id);
+    const saved = instance.client && getCachedHistory(clientCache(instance.client).histories, id);
     if (summary?.notFullyIdle || saved?.settledRevision === undefined ||
         saved.settledRevision !== subagentRevision(summary)) return null;
     const child = {...createHistory(), provider:null, hold:null, subscription:null,
@@ -1862,31 +3485,35 @@
   function syncSubagents(instance) {
     const id = instance.state?.id;
     const summaries = instance.summaryStore?.getState?.().trajectorySummaries;
-    const byParent = summaries?.indexes?.byParent ?? {};
-    const descendants = new Set(), visited = new Set([id]), pending = id ? [id] : [];
-    while (pending.length) {
-      for (const childId of Object.keys(byParent[pending.pop()] ?? {})) {
-        if (visited.has(childId)) continue;
-        visited.add(childId); descendants.add(childId); pending.push(childId);
-      }
-    }
+    instance.lastSummariesMap = summaries?.summaries ?? null;
+    instance.lastByParent = summaries?.indexes?.byParent ?? null;
+    instance.lastSummariesId = id ?? null;
+    const descendants = descendantIds(summaries, id);
     for (const [childId, child] of instance.subagents) {
       if (!descendants.has(childId) || !instance.agentRegistry) {
-        releaseSubagent(child); instance.subagents.delete(childId);
+        releaseSubagent(child); instance.subagents.delete(childId); instance.subagentSummaryKeys.delete(childId);
       }
     }
     if (!instance.agentRegistry) return;
     for (const childId of descendants) {
       const summary = summaries?.summaries?.[childId];
       const previous = instance.subagents.get(childId);
-      if (previous?.hold || previous && !summary?.notFullyIdle && previous.detachedRevision === subagentRevision(summary)) continue;
+      if (previous?.hold || previous && !summary?.notFullyIdle && previous.detachedRevision === subagentRevision(summary)) {
+        instance.subagentSummaryKeys.set(childId, subagentSummaryKey(summary));
+        continue;
+      }
       const saved = !previous && restoredSubagent(instance, childId, summary);
-      if (saved) { instance.subagents.set(childId, saved); continue; }
+      if (saved) {
+        instance.subagents.set(childId, saved);
+        instance.subagentSummaryKeys.set(childId, subagentSummaryKey(summary));
+        continue;
+      }
       const hold = instance.agentRegistry.subscribe(childId);
       if (!hold) continue;
       if (previous) releaseSubagent(previous);
       const child = {...createHistory(), provider:hold.agentStateProvider, hold, subscription:null};
       instance.subagents.set(childId, child);
+      instance.subagentSummaryKeys.set(childId, subagentSummaryKey(summary));
       child.subscription = child.provider.onDidChange(() => queueUpdate(instance));
     }
     for (const [childId, child] of instance.subagents) {
@@ -1899,12 +3526,16 @@
   function releaseLayout(instance) {
     const layout = instance.layout;
     if (!layout) return;
-    layout.style.remove();
-    if (layout.toolbar.getAttribute('data-ch-metrics-toolbar') === layout.marker) {
+    if (layout.toolbar.getAttribute('data-ch-metrics-toolbar') === '1') {
       if (layout.previous === null) layout.toolbar.removeAttribute('data-ch-metrics-toolbar');
       else layout.toolbar.setAttribute('data-ch-metrics-toolbar', layout.previous);
     }
     instance.layout = null;
+    layoutUsers = Math.max(0, layoutUsers - 1);
+    if (layoutUsers === 0 && sharedLayoutStyle) {
+      sharedLayoutStyle.remove?.();
+      sharedLayoutStyle = null;
+    }
   }
   function placeView(instance) {
     const {anchor, view} = instance;
@@ -1921,12 +3552,19 @@
     }
     if (instance.layout?.toolbar !== toolbar) {
       releaseLayout(instance);
-      const marker = `ch-${++layoutSequence}`, style = document.createElement('style');
-      style.setAttribute('data-ch-keep', 'true');
-      style.textContent = `[data-ch-metrics-toolbar="${marker}"] { flex-wrap:wrap; row-gap:4px; }`;
-      instance.layout = {toolbar, marker, style, previous:toolbar.getAttribute('data-ch-metrics-toolbar')};
-      toolbar.setAttribute('data-ch-metrics-toolbar', marker);
-      document.head.appendChild(style);
+      if (!sharedLayoutStyle || !sharedLayoutStyle.isConnected) {
+        sharedLayoutStyle = document.querySelector?.('style[data-ch-metrics-layout="1"]') ?? null;
+        if (!sharedLayoutStyle && typeof document.createElement === 'function') {
+          sharedLayoutStyle = document.createElement('style');
+          sharedLayoutStyle.setAttribute('data-ch-keep', 'true');
+          sharedLayoutStyle.setAttribute('data-ch-metrics-layout', '1');
+          sharedLayoutStyle.textContent = '[data-ch-metrics-toolbar] { flex-wrap:wrap; row-gap:4px; }';
+          document.head?.appendChild(sharedLayoutStyle);
+        }
+      }
+      layoutUsers++;
+      instance.layout = {toolbar, previous:toolbar.getAttribute('data-ch-metrics-toolbar')};
+      toolbar.setAttribute('data-ch-metrics-toolbar', '1');
     }
     if (view.metricsHost.parentElement !== toolbar) toolbar.appendChild(view.metricsHost);
   }
@@ -1935,7 +3573,11 @@
     const view = createView(document, anchor, {contextOverridesEnabled,
       ...(contextOverridesEnabled ? {setContextLimit:tokens => setContextLimit(instance, tokens)} : {})});
     instance = {...createHistory(), anchor, view, provider:null, client:null, selected:null, subscription:null,
-      summaryStore:null, summarySubscription:null, agentRegistry:null, subagents:new Map(),
+      summaryStore:null, summarySubscription:null, agentRegistry:null, subagents:new Map(), subagentSummaryKeys:new Map(),
+      activeSubagentSlots:new Set(), subagentQueue:[], subagentQueued:new Set(),
+      lastDetailsKey:null, lastDetails:null, lastDetailsVersionKey:null, detailsRevision:0,
+      lastSummariesMap:null, lastByParent:null, lastSummariesId:null,
+      throttleTimer:null, throttleRaf:null, lastUpdateAt:-Infinity,
       epoch:0, queued:false, models:null, config:null, lastError:null, snapshot:null};
     instances.set(anchor, instance);
     rebind(instance);
@@ -1945,6 +3587,233 @@
     return !stopped && !instance.disposed && instance.epoch === epoch && instance.anchor.isConnected;
   }
   function selectedModel(instance) { return instance.selected?.value ?? instance.selected?.modelAlias; }
+  function subagentName(instance, childId) {
+    const summary = instance.summaryStore?.getState?.().trajectorySummaries?.summaries?.[childId];
+    const spec = summary?.trajectoryMetadata?.subagentSpec;
+    const raw = (typeof spec?.name === 'string' && spec.name.trim()) ||
+      (typeof spec?.role === 'string' && spec.role.trim()) ||
+      (typeof summary?.annotations?.title === 'string' && summary.annotations.title.trim()) ||
+      String(childId).slice(0, 12);
+    return raw.slice(0, 48);
+  }
+  function resolveEntryModelLabel(instance, entry) {
+    return entry.modelLabel ||
+      (entry.modelId !== null && entry.modelId !== undefined ? instance.models?.get(String(entry.modelId))?.label : null) ||
+      entry.responseModel ||
+      (entry.modelId !== null && entry.modelId !== undefined ? String(entry.modelId) : '未知模型');
+  }
+  function classifyColdMiss(input, cache, contextUsed, kind, finishedAtMs, currModelKey, prev) {
+    const totalIn = input + cache;
+    const hitRate = totalIn > 0 ? cache / totalIn : null;
+    if (!(totalIn > 0 && hitRate < 0.25)) return {coldMiss:false, missReason:null};
+    const prevCtx = prev ? (prev.contextUsed || ((prev.input ?? 0) + (prev.cache ?? 0))) : null;
+    const currCtx = contextUsed || totalIn;
+    const contextDropped = prevCtx > 0 && currCtx > 0 && (prevCtx - currCtx) / prevCtx > 0.35;
+    const modelSwitched = prev !== null && Boolean(prev.modelKey) && Boolean(currModelKey) && prev.modelKey !== currModelKey;
+    const ttlExpired = prev !== null && prev.finishedAtMs > 0 && finishedAtMs > 0 && (finishedAtMs - prev.finishedAtMs) >= CACHE_TTL_WINDOW_MS;
+    if (!prev) return {coldMiss:true, missReason:'cold-start'};
+    if (kind === 'compaction' || contextDropped) return {coldMiss:true, missReason:'compaction'};
+    if (modelSwitched) return {coldMiss:true, missReason:'model-switch'};
+    if (ttlExpired) return {coldMiss:true, missReason:'ttl-expired'};
+    if (totalIn >= 1000) return {coldMiss:true, missReason:'prefix-change'};
+    return {coldMiss:false, missReason:null};
+  }
+  function computeCacheSummary(instance) {
+    if (instance.mainLastIndex === -2 || instance.mainLastFinishedAtMs === undefined) {
+      rebuildMainCacheTrack(instance);
+    }
+    const totals = instance.usageTotals;
+    const denom = totals.input + totals.cache;
+    const overallHitRate = denom > 0 ? totals.cache / denom : null;
+    const last = instance.mainLastEntry;
+    let lastTurnColdMiss = false;
+    if (last) {
+      const prev = instance.mainPrevEntry;
+      const currModelKey = last.modelId !== null && last.modelId !== undefined
+        ? String(last.modelId) : resolveEntryModelLabel(instance, last);
+      const prevModelKey = prev
+        ? (prev.modelId !== null && prev.modelId !== undefined ? String(prev.modelId) : resolveEntryModelLabel(instance, prev))
+        : null;
+      const prevRef = prev
+        ? {input:prev.input ?? 0, cache:prev.cache ?? 0, contextUsed:prev.contextUsed ?? null, modelKey:prevModelKey, finishedAtMs:prev.finishedAtMs ?? null}
+        : null;
+      lastTurnColdMiss = classifyColdMiss(
+        last.input ?? 0, last.cache ?? 0, last.contextUsed ?? null,
+        last.kind ?? 'chat', last.finishedAtMs ?? null, currModelKey, prevRef,
+      ).coldMiss;
+    }
+    return {
+      lastFinishedAtMs:instance.mainLastFinishedAtMs,
+      ttlWindowMs:CACHE_TTL_WINDOW_MS,
+      lastTurnColdMiss,
+      overallHitRate,
+    };
+  }
+  function detailsVersionKey(instance) {
+    let key = `${instance.cacheId ?? instance.state?.id ?? ''}|${instance.usageRevision}|${instance.models?.size ?? 0}|${instance.subagents.size}`;
+    if (instance.subagents.size) {
+      for (const [childId, child] of instance.subagents) {
+        key += `,${childId}:${child.usageRevision}:${subagentName(instance, childId)}`;
+      }
+    }
+    return key;
+  }
+  function buildDetails(instance) {
+    detailsBuildCount++;
+    const detailsKey = detailsVersionKey(instance);
+    if (instance.lastDetailsKey === detailsKey && instance.lastDetails) return instance.lastDetails;
+
+    const turns = [];
+    const requests = [];
+    const groupMap = new Map();
+    const subagentRows = [];
+    let cacheRead = 0, uncachedInput = 0, cacheWrite = 0, coldMissCount = 0;
+    let mainLastFinishedAtMs = null;
+
+    function processStream(entries, source, streamKey, agentName, subagentId = null) {
+      const sorted = [...entries].sort((a, b) => a[0] - b[0]);
+      let prev = null;
+      let subCalls = 0, subInput = 0, subCache = 0, subOutput = 0, subThinking = 0, subTpsSum = 0, subTpsCount = 0;
+
+      for (const [index, entry] of sorted) {
+        const input = entry.input ?? 0;
+        const cache = entry.cache ?? 0;
+        const cw = entry.cacheWrite ?? 0;
+        const output = entry.output ?? 0;
+        const thinking = entry.thinking ?? 0;
+        const totalIn = input + cache;
+        const hitRate = totalIn > 0 ? cache / totalIn : null;
+        const modelLabel = resolveEntryModelLabel(instance, entry);
+        const currModelKey = entry.modelId !== null && entry.modelId !== undefined ? String(entry.modelId) : modelLabel;
+        const kind = entry.kind ?? (source === 'background' ? 'background' : 'chat');
+        const finishedAtMs = entry.finishedAtMs ?? null;
+
+        const {coldMiss, missReason} = classifyColdMiss(input, cache, entry.contextUsed ?? null, kind, finishedAtMs, currModelKey, prev);
+        prev = {input, cache, contextUsed:entry.contextUsed ?? null, modelKey:currModelKey, finishedAtMs};
+
+        if (source === 'main') {
+          cacheRead += cache;
+          uncachedInput += input;
+          cacheWrite += cw;
+          if (coldMiss) coldMissCount++;
+          if (finishedAtMs > 0 && (mainLastFinishedAtMs === null || finishedAtMs > mainLastFinishedAtMs)) mainLastFinishedAtMs = finishedAtMs;
+          turns.push({
+            index, source, modelLabel, hitRate, input, cache, output, thinking,
+            contextUsed:entry.contextUsed ?? null, coldMiss, missReason, finishedAtMs,
+            _seq:entry.seq ?? index,
+          });
+        }
+
+        requests.push({
+          id:`${streamKey}:${index}`, index, source, agentName, kind, modelLabel,
+          ttftMs:entry.ttftMs ?? null, streamingMs:entry.streamingMs ?? null, tps:entry.tps ?? null,
+          input, cache, cacheWrite:cw, output, thinking, hitRate,
+          retries:entry.retries ?? 0, coldMiss, missReason,
+          contextUsed:entry.contextUsed ?? null, finishedAtMs,
+          tools:entry.tools?.length ? [...entry.tools] : [],
+          _seq:entry.seq ?? index, _stream:streamKey,
+        });
+
+        const groupKey = `${source}\0${modelLabel}`;
+        let group = groupMap.get(groupKey);
+        if (!group) {
+          group = {source, modelLabel, calls:0, agents:new Set(), input:0, cache:0, cacheWrite:0, output:0, thinking:0,
+            ttftSum:0, ttftCount:0, tpsSum:0, tpsCount:0, retries:0};
+          groupMap.set(groupKey, group);
+        }
+        group.calls++;
+        group.agents.add(subagentId ?? source);
+        group.input += input;
+        group.cache += cache;
+        group.cacheWrite += cw;
+        group.output += output;
+        group.thinking += thinking;
+        group.retries += entry.retries ?? 0;
+        if (entry.ttftMs !== null && entry.ttftMs !== undefined) { group.ttftSum += entry.ttftMs; group.ttftCount++; }
+        if (entry.tps !== null && entry.tps !== undefined) { group.tpsSum += entry.tps; group.tpsCount++; }
+
+        if (subagentId !== null && source === 'subagent') {
+          subCalls++; subInput += input; subCache += cache; subOutput += output; subThinking += thinking;
+          if (entry.tps !== null && entry.tps !== undefined) { subTpsSum += entry.tps; subTpsCount++; }
+        }
+      }
+
+      if (subagentId !== null && source === 'subagent') {
+        const subIn = subInput + subCache;
+        subagentRows.push({
+          id:subagentId, name:agentName, calls:subCalls, input:subInput, cache:subCache,
+          hitRate:subIn > 0 ? subCache / subIn : null,
+          output:subOutput, thinking:subThinking,
+          avgTps:subTpsCount ? subTpsSum / subTpsCount : null,
+        });
+      }
+    }
+
+    const mainChatEntries = [], mainBgEntries = [];
+    for (const pair of instance.usageHistory) {
+      if (pair[1].isChatModel === false) mainBgEntries.push(pair);
+      else mainChatEntries.push(pair);
+    }
+    processStream(mainChatEntries, 'main', `main:${instance.state?.id ?? ''}`, '主智能体');
+    if (mainBgEntries.length) processStream(mainBgEntries, 'background', `bg:${instance.state?.id ?? ''}`, '后台任务');
+    for (const [childId, child] of instance.subagents) {
+      const subChatEntries = [], subBgEntries = [];
+      for (const pair of child.usageHistory) {
+        if (pair[1].isChatModel === false) subBgEntries.push(pair);
+        else subChatEntries.push(pair);
+      }
+      const name = subagentName(instance, childId);
+      processStream(subChatEntries, 'subagent', `sub:${childId}`, name, childId);
+      if (subBgEntries.length) processStream(subBgEntries, 'background', `subbg:${childId}`, name, childId);
+    }
+
+    turns.sort((a, b) => {
+      if (a.finishedAtMs > 0 && b.finishedAtMs > 0 && a.finishedAtMs !== b.finishedAtMs) return a.finishedAtMs - b.finishedAtMs;
+      return a.index !== b.index ? a.index - b.index : a._seq - b._seq;
+    });
+    const cleanTurns = turns.map(({_seq, ...rest}) => rest);
+    const lastTurn = cleanTurns.at(-1) ?? null;
+    const totalCacheDenom = cacheRead + uncachedInput;
+    const cacheDiagnostics = {
+      cacheRead, uncachedInput, cacheWrite, savedTokens:cacheRead,
+      overallHitRate:totalCacheDenom > 0 ? cacheRead / totalCacheDenom : null,
+      lastFinishedAtMs:mainLastFinishedAtMs,
+      ttlWindowMs:CACHE_TTL_WINDOW_MS,
+      coldMissCount,
+      lastTurnColdMiss:Boolean(lastTurn?.coldMiss),
+      lastTurnHitRate:lastTurn?.hitRate ?? null,
+      turns:cleanTurns,
+    };
+
+    const sourceOrder = {main:0, subagent:1, background:2};
+    const groups = [...groupMap.values()]
+      .sort((a, b) => (sourceOrder[a.source] - sourceOrder[b.source]) || (b.calls - a.calls) || a.modelLabel.localeCompare(b.modelLabel))
+      .map(g => {
+        const denom = g.input + g.cache;
+        return {
+          source:g.source, modelLabel:g.modelLabel, calls:g.calls, agentCount:g.agents.size,
+          input:g.input, cache:g.cache, cacheWrite:g.cacheWrite,
+          hitRate:denom > 0 ? g.cache / denom : null,
+          output:g.output, thinking:g.thinking,
+          avgTtftMs:g.ttftCount ? g.ttftSum / g.ttftCount : null,
+          avgTps:g.tpsCount ? g.tpsSum / g.tpsCount : null,
+          retries:g.retries,
+        };
+      });
+    const modelBreakdown = {groups, subagents:subagentRows};
+
+    requests.sort((a, b) => {
+      if (a.finishedAtMs > 0 && b.finishedAtMs > 0 && a.finishedAtMs !== b.finishedAtMs) return b.finishedAtMs - a.finishedAtMs;
+      if (a._stream === b._stream && a.index !== b.index) return b.index - a.index;
+      return b._seq - a._seq;
+    });
+    const cleanRequests = requests.slice(0, MAX_REQUEST_HISTORY).map(({_seq, _stream, ...rest}) => rest);
+
+    const details = {cacheDiagnostics, modelBreakdown, requests:cleanRequests};
+    instance.lastDetailsKey = detailsKey;
+    instance.lastDetails = details;
+    return details;
+  }
   function render(instance) {
     if (instance.disposed) return;
     const state = instance.state, record = instance.record;
@@ -1975,14 +3844,32 @@
       ? `${current ? '本次调用' : '上次调用'} · ${estimated ? '后端估算' : '模型统计'}${state?.idle === false ? ' · 运行中' : ''}`
       : state?.generation ? (instance.lastError ? '读取失败，可随下次调用重试' : '等待本次调用数据') : '尚未开始调用';
     const label = record?.label || model?.label || record?.responseLabel || (String(modelId) === String(selectedModel(instance)) ? instance.selected?.label : null);
-    const snapshot = {used, maxContext, modelCapacity:capacity, compactionReference:compaction,
+    const dKey = detailsVersionKey(instance);
+    if (instance.lastDetailsVersionKey !== dKey) {
+      instance.lastDetailsVersionKey = dKey;
+      instance.detailsRevision = (instance.detailsRevision ?? 0) + 1;
+    }
+    const detailsRevision = instance.detailsRevision;
+    const cacheSummary = computeCacheSummary(instance);
+    let lazyDetails = null;
+    const getDetails = () => lazyDetails ?? (lazyDetails = buildDetails(instance));
+    const conversationId = state?.id && state.id !== '_new' ? state.id : null;
+    const snapshot = {conversationId, used, maxContext, modelCapacity:capacity, compactionReference:compaction,
       outputReserve:output, estimatedTokens:record?.estimated ?? null,
-      compactionBasisLabel:config?.modelCount === true ? '模型报告用量' : config?.modelCount === false ? '后端估算' : null,
+      compactionBasisLabel:config?.modelCount === true ? '模型统计用量' : config?.modelCount === false ? '后端估算' : null,
       snapshotLabel, modelLabel:label ?? null,
       selectedLabel:instance.selected?.label ?? null, contextSetting:contextSetting(instance),
-      metrics:conversationMetrics(instance), subagentMetrics:subagentMetrics(instance), ...quotaValues(instance,label)};
-    cacheHistory(instance);
-    for (const child of instance.subagents.values()) cacheHistory(child);
+      metrics:conversationMetrics(instance), subagentMetrics:subagentMetrics(instance),
+      cacheSummary, detailsRevision,
+      ...quotaValues(instance,label)};
+    Object.defineProperties(snapshot, {
+      getDetails: {value:getDetails, enumerable:false, configurable:true},
+      cacheDiagnostics: {enumerable:true, configurable:true, get() { return getDetails().cacheDiagnostics; }},
+      modelBreakdown: {enumerable:true, configurable:true, get() { return getDetails().modelBreakdown; }},
+      requests: {enumerable:true, configurable:true, get() { return getDetails().requests; }},
+    });
+    maybeCacheHistory(instance);
+    for (const child of instance.subagents.values()) maybeCacheHistory(child);
     instance.snapshot = snapshot;
     viewUpdate(instance, snapshot);
   }
@@ -2002,19 +3889,20 @@
       if (valid(instance, epoch) && instance.configPending === key) { instance.configPending = null; instance.lastError = 'config'; render(instance); }
     });
   }
-  function acceptHistoryRecord(history, generator, generation) {
-    const meta = generator?.metadata?.case === 'chatModel' ? generator.metadata.value : null;
-    if (!meta) return null;
-    const metrics = modelMetrics(generator);
-    if (metrics.parts || history.usageHistory.has(generation - 1)) {
-      storeUsage(history, generation - 1, {...metrics.parts, ttftMs:metrics.ttftMs, streamingMs:metrics.streamingMs});
+  function acceptHistoryRecord(history, generator, generation, modelsMap = null) {
+    const metrics = modelMetrics(generator, history, modelsMap);
+    if (!metrics) return null;
+    if (metrics.parts || !metrics.isChatModel || history.usageHistory.has(generation - 1)) {
+      storeUsage(history, generation - 1, metricsPayload(metrics));
     }
+    if (!metrics.isChatModel) return null;
+    const meta = generator.metadata.value;
     history.record = {generation, model:meta.model, steps:Array.from(generator.stepIndices ?? [])};
     captureUsage(history, history.state);
     return meta;
   }
   function acceptRecord(instance, generator, generation, epoch) {
-    const meta = acceptHistoryRecord(instance, generator, generation);
+    const meta = acceptHistoryRecord(instance, generator, generation, instance.models);
     if (!meta) return false;
     const context = meta.chatStartMetadata?.contextWindowMetadata;
     Object.assign(instance.record, {label:meta.modelDisplayName || null, responseLabel:meta.responseModel || null,
@@ -2024,10 +3912,29 @@
     instance.lastError = null;
     return true;
   }
+  function drainSubagentQueue(instance) {
+    if (stopped || instance.disposed) return;
+    while (instance.activeSubagentSlots.size < MAX_SUBAGENT_INFLIGHT && instance.subagentQueue.length) {
+      const nextChild = instance.subagentQueue.shift();
+      instance.subagentQueued.delete(nextChild);
+      if (nextChild.disposed || nextChild.inFlight || !nextChild.wanted || nextChild.requestedKeys.has(nextChild.wanted.key)) continue;
+      void requestLatest(instance, nextChild);
+    }
+  }
   async function requestLatest(instance, history = instance) {
     if (history.inFlight || !history.wanted || history.requestedKeys.has(history.wanted.key) || !instance.client ||
         typeof instance.client.getCascadeTrajectoryGeneratorMetadata !== 'function') return;
+    const isSubagent = history !== instance;
+    if (isSubagent && instance.activeSubagentSlots.size >= MAX_SUBAGENT_INFLIGHT) {
+      if (!instance.subagentQueued.has(history)) {
+        instance.subagentQueued.add(history);
+        instance.subagentQueue.push(history);
+      }
+      return;
+    }
     history.inFlight = true;
+    const slotToken = isSubagent ? Symbol('subagent-slot') : null;
+    if (slotToken) instance.activeSubagentSlots.add(slotToken);
     const epoch = instance.epoch, revision = history.revision, wanted = history.wanted;
     const current = () => valid(instance, epoch) && !history.disposed && history.revision === revision && history.state?.id === wanted.id;
     history.requested = wanted.key; history.requestedKeys.add(wanted.key);
@@ -2041,19 +3948,19 @@
         const records = response?.generatorMetadata ?? [];
         if (!records.length) break;
         for (let i = 0; i < records.length; i++) {
-          const metrics = modelMetrics(records[i]);
-          if (metrics && (metrics.parts || history.usageHistory.has(offset + i))) {
-            storeUsage(history, offset + i, {...metrics.parts, ttftMs:metrics.ttftMs, streamingMs:metrics.streamingMs});
+          const metrics = modelMetrics(records[i], history, instance.models);
+          if (metrics && (metrics.parts || !metrics.isChatModel || history.usageHistory.has(offset + i))) {
+            storeUsage(history, offset + i, metricsPayload(metrics));
           }
         }
         if (offset <= history.historyNext) history.historyNext = Math.max(history.historyNext, offset + records.length);
         for (let i = records.length - 1; i >= 0; i--) {
           if (offset + i >= (history.state?.generation ?? 0)) continue;
           const accepted = history === instance ? acceptRecord(instance, records[i], offset + i + 1, epoch)
-            : acceptHistoryRecord(history, records[i], offset + i + 1);
+            : acceptHistoryRecord(history, records[i], offset + i + 1, instance.models);
           if (accepted) break;
         }
-        cacheHistory(history);
+        maybeCacheHistory(history);
         offset += records.length;
       } while (offset < wanted.generation);
       if (history.historyNext >= wanted.generation) history.historyReady = true;
@@ -2065,11 +3972,15 @@
     } catch {
       if (current()) { if (history === instance) instance.lastError = 'metadata'; render(instance); }
     } finally {
+      const releasedSlot = slotToken ? instance.activeSubagentSlots.delete(slotToken) : false;
       if (current()) {
         history.inFlight = false;
         if (history.wanted && !history.requestedKeys.has(history.wanted.key)) requestLatest(instance, history);
-        else if (history !== instance) settleSubagent(instance, history);
+        else if (isSubagent) settleSubagent(instance, history);
+      } else {
+        history.inFlight = false;
       }
+      if (releasedSlot) drainSubagentQueue(instance);
     }
   }
   function updateHistory(instance, history, next) {
@@ -2083,7 +3994,9 @@
     history.state = next;
     if (inMemory?.metadata?.case === 'chatModel') {
       if (history === instance) acceptRecord(instance, inMemory, next.generation, instance.epoch);
-      else acceptHistoryRecord(history, inMemory, next.generation);
+      else acceptHistoryRecord(history, inMemory, next.generation, instance.models);
+    } else if (inMemory?.metadata?.value && next.generation > 0) {
+      acceptHistoryRecord(history, inMemory, next.generation, instance.models);
     }
     if (next.id && next.id !== '_new' && next.generation > 0) {
       const hasCurrentUsage = next.usage && inMemory?.stepIndices?.includes(next.usage.step);
@@ -2096,8 +4009,32 @@
       if (!history.requestedKeys.has(key)) requestLatest(instance, history);
     } else history.wanted = null;
   }
+  function clearThrottle(instance) {
+    if (instance.throttleTimer !== null) {
+      appWindow?.clearTimeout?.(instance.throttleTimer);
+      instance.throttleTimer = null;
+    }
+    if (instance.throttleRaf !== null) {
+      appWindow?.cancelAnimationFrame?.(instance.throttleRaf);
+      instance.throttleRaf = null;
+    }
+  }
+  function shouldThrottleUpdate(instance) {
+    if (typeof appWindow?.requestAnimationFrame !== 'function' || typeof appWindow?.setTimeout !== 'function') return false;
+    const prevState = instance.state;
+    if (!prevState || prevState.idle !== false) return false;
+    let raw = null;
+    try { raw = instance.provider?.getState?.(); } catch { return false; }
+    if (!raw || raw.fullyIdle === true) return false;
+    if (raw.conversationId !== prevState.id) return false;
+    const viewId = instance.anchor.closest?.('[data-cascade-id]')?.getAttribute?.('data-cascade-id');
+    if (viewId && viewId !== prevState.id) return false;
+    return true;
+  }
   function update(instance) {
     if (instance.disposed || stopped) return;
+    clearThrottle(instance);
+    instance.lastUpdateAt = Date.now();
     let state;
     try { state = instance.provider?.getState?.(); } catch { instance.lastError = 'state'; }
     const next = scalarState(state);
@@ -2125,7 +4062,26 @@
     render(instance);
   }
   function queueUpdate(instance) {
-    if (instance.queued || stopped || instance.disposed) return;
+    if (stopped || instance.disposed) return;
+    if (shouldThrottleUpdate(instance)) {
+      if (instance.queued || instance.throttleTimer !== null || instance.throttleRaf !== null) return;
+      const elapsed = Date.now() - instance.lastUpdateAt;
+      if (elapsed < STREAM_THROTTLE_MS) {
+        const delay = Math.max(0, STREAM_THROTTLE_MS - elapsed);
+        instance.throttleTimer = appWindow.setTimeout(() => {
+          instance.throttleTimer = null;
+          if (instance.disposed || stopped) return;
+          instance.throttleRaf = appWindow.requestAnimationFrame(() => {
+            instance.throttleRaf = null;
+            if (!instance.disposed && !stopped) update(instance);
+          });
+        }, delay);
+        return;
+      }
+    } else {
+      clearThrottle(instance);
+    }
+    if (instance.queued) return;
     instance.queued = true;
     queueMicrotask(() => { instance.queued = false; if (!instance.disposed && !stopped) update(instance); });
   }
@@ -2146,12 +4102,15 @@
       instance.epoch++;
       instance.provider = next.provider; instance.client = next.client;
       instance.summaryStore = next.summaryStore; instance.agentRegistry = next.agentRegistry;
+      instance.lastSummariesMap = null; instance.lastByParent = null; instance.lastSummariesId = null;
       bindTitleClient(next.client, next.summaryStore);
       bindContextClient(instance, next.client);
       resetHistory(instance); instance.config = null;
       instance.configPending = null; instance.configAttempted = null; instance.models = null; instance.catalogSelection = null;
       if (typeof next.provider?.onDidChange === 'function') instance.subscription = next.provider.onDidChange(() => queueUpdate(instance));
-      if (next.summaryStore) instance.summarySubscription = next.summaryStore.subscribe(() => queueUpdate(instance));
+      if (next.summaryStore) instance.summarySubscription = next.summaryStore.subscribe(() => {
+        if (summaryAffectsInstance(instance)) queueUpdate(instance);
+      });
     }
     requestModels(instance);
     bindQuota(instance,next.quotaService);
@@ -2161,6 +4120,7 @@
   function disposeInstance(instance) {
     if (instance.disposed) return;
     instance.disposed = true; instance.epoch++;
+    clearThrottle(instance);
     disposeSubscription(instance.subscription);
     disposeSubscription(instance.summarySubscription);
     releaseSubagents(instance);
@@ -2169,8 +4129,19 @@
     releaseLayout(instance);
     instance.view.dispose(); instances.delete(instance.anchor);
   }
-  setFallbackTitles(runtimeOptions?.fallbackTitles);
+  if (runtimeOptions?.deferNativeScan !== true) setFallbackTitles(runtimeOptions?.fallbackTitles);
   return {
+    bindNativeGlobals(snapshot) {
+      return bindNativeGlobals(snapshot);
+    },
+    resetNativeGlobals() {
+      if (titles) setFallbackTitles(false);
+      nativeGlobalsBound = false;
+      sideQuestionType = undefined;
+      nativeQuotaReader = null;
+      createCheckpoint = null;
+      boundNativeSymbols = {functionKeys: [], objectKeys: []};
+    },
     get selector() { return titles ? `${selector},${sidebarSelector}` : selector; },
     setFallbackTitles,
     titleStatus:() => titles?.status() ?? null,
@@ -2188,23 +4159,69 @@
     },
     mutations(mutations) {
       if (stopped || !instances.size) return;
-      const dirty = new Set();
-      for (const mutation of mutations) {
-        const target = mutation.target.nodeType === 1 ? mutation.target : mutation.target.parentElement;
+      let dirty = null;
+      const total = instances.size;
+      for (let i = 0; i < mutations.length; i++) {
+        if (dirty && dirty.size === total) break;
+        const mutation = mutations[i];
+        const type = mutation.type;
+        const raw = mutation.target;
+        if (type === 'characterData') {
+          const target = raw?.parentElement;
+          if (!target || target.isConnected === false) continue;
+          for (const instance of instances.values()) {
+            if (dirty?.has(instance)) continue;
+            if (instance.anchor === target || (typeof instance.anchor.contains === 'function' && instance.anchor.contains(target))) {
+              if (!dirty) dirty = new Set();
+              dirty.add(instance);
+            }
+          }
+          continue;
+        }
+        const target = raw?.nodeType === 1 ? raw : raw?.parentElement;
+        if (!target || target.isConnected === false) continue;
+        if (type === 'attributes') {
+          if (mutation.attributeName === 'data-cascade-id') {
+            for (const instance of instances.values()) {
+              if (dirty?.has(instance)) continue;
+              if ((typeof target.contains === 'function' && target.contains(instance.anchor)) ||
+                  instance.anchor === target || (typeof instance.anchor.contains === 'function' && instance.anchor.contains(target))) {
+                if (!dirty) dirty = new Set();
+                dirty.add(instance);
+              }
+            }
+          } else {
+            if (target.getAttribute?.('data-ch-keep') === 'true') continue;
+            for (const instance of instances.values()) {
+              if (dirty?.has(instance)) continue;
+              if (instance.anchor === target || (typeof instance.anchor.contains === 'function' && instance.anchor.contains(target))) {
+                if (!dirty) dirty = new Set();
+                dirty.add(instance);
+              }
+            }
+          }
+          continue;
+        }
+        if (target.getAttribute?.('data-ch-keep') === 'true') continue;
         for (const instance of instances.values()) {
-          if (instance.anchor.contains(target) ||
-              (mutation.type === 'attributes' && mutation.attributeName === 'data-cascade-id' && target.contains(instance.anchor))) dirty.add(instance);
+          if (dirty?.has(instance)) continue;
+          if (instance.anchor === target || (typeof instance.anchor.contains === 'function' && instance.anchor.contains(target))) {
+            if (!dirty) dirty = new Set();
+            dirty.add(instance);
+          }
         }
       }
-      for (const instance of dirty) rebind(instance);
+      if (dirty) for (const instance of dirty) rebind(instance);
     },
     cleanup() { for (const instance of instances.values()) if (!instance.anchor.isConnected) disposeInstance(instance); },
     dispose() {
       stopped = true; disposeSubscription(storageSubscription); disposeSubscription(nativeSubscription);
       for (const instance of instances.values()) disposeInstance(instance);
+      sharedLayoutStyle?.remove?.(); sharedLayoutStyle = null; layoutUsers = 0;
       titles?.dispose(); titles = null;
     },
     status() { return [...instances.values()].map(instance => ({bound:Boolean(instance.provider && instance.client), ...instance.snapshot})); },
+    get detailsBuildCount() { return detailsBuildCount; },
     get size() { return instances.size; }
   };
 });
@@ -2213,13 +4230,29 @@
   let {strings, register} = options;
 
   const hooks = [];
+  const installedWrappers = new WeakSet();
   const own = (value, key) => Object.prototype.hasOwnProperty.call(value, key);
-  const sourceOf = fn => Function.prototype.toString.call(fn);
+  let bootSourceCache = new WeakMap();
+  const sourceOf = fn => {
+    if (bootSourceCache) {
+      let cached = bootSourceCache.get(fn);
+      if (cached === undefined) {
+        cached = Function.prototype.toString.call(fn);
+        bootSourceCache.set(fn, cached);
+      }
+      return cached;
+    }
+    return Function.prototype.toString.call(fn);
+  };
   // Adapters call their originals as functions. React owns construction,
   // lifecycle and error handling for classes, so their types stay untouched.
   const canWrapFunction = value => typeof value === 'function' &&
     !value.prototype?.isReactComponent && !/^class\b/.test(sourceOf(value));
   const identifier = '[A-Za-z_$][\\w$]*';
+  const identPattern = new RegExp(`^${identifier}$`);
+  const createElementCallPattern = new RegExp(`\\.createElement\\((${identifier}),`, 'g');
+  const reactOwnerPattern = new RegExp(`(${identifier})\\.createElement\\(`, 'g');
+  const skippedReactTags = /^(?:script|style|code|kbd|svg|iframe|webview)$/;
   const prefixLabels = {
     Analyzing: '正在分析',
     Analyzed: '已分析',
@@ -2228,7 +4261,7 @@
     Killing: '正在终止',
     Finding: '正在查找',
     Run: '运行',
-    Running: '运行中',
+    Running: '正在运行',
     Ran: '已运行',
     ran: '已运行',
     'Running command': '正在运行命令',
@@ -2269,7 +4302,7 @@
     Starting: '正在启动',
     Started: '已启动',
     Waiting: '等待中',
-    Working: '等待中',
+    Working: '处理中',
     Timing: '正在计时',
     Timed: '已计时',
     Messaging: '正在发消息给',
@@ -2286,39 +4319,142 @@
     'Analyzed content': '已分析内容',
     'Reading page': '正在读取页面',
     'Read page': '已读取页面',
-    'Failed to read': '读取失败',
-    'Failed to edit': '编辑失败',
+    'Failed to read': '无法读取',
+    'Failed to edit': '无法编辑',
     Bookmarking: '正在添加书签',
     'Canceled bookmark of': '已取消添加书签',
     Bookmarked: '已添加书签',
     'Removing bookmark': '正在移除书签',
     'Canceled removal of bookmark': '已取消移除书签',
     'Removed bookmark': '已移除书签',
-    'Executing notebook': '正在执行笔记本',
-    'Executed notebook': '已执行笔记本',
-    'Failed to execute notebook': '执行笔记本失败',
-    'Executing notebook cells': '正在执行笔记本单元格',
-    'Executed notebook cells': '已执行笔记本单元格',
-    'Failed to execute notebook cells': '执行笔记本单元格失败',
+    'Executing notebook': '正在运行 Notebook',
+    'Executed notebook': '已运行 Notebook',
+    'Failed to execute notebook': '无法运行 Notebook',
+    'Executing notebook cells': '正在运行 Notebook 单元格',
+    'Executed notebook cells': '已运行 Notebook 单元格',
+    'Failed to execute notebook cells': '无法运行 Notebook 单元格',
     Building: '正在构建',
-    'Failed to build': '构建失败',
+    'Failed to build': '无法构建',
     Built: '已构建',
     Testing: '正在测试',
-    'Test failed': '测试失败',
+    'Test failed': '测试失败：',
     Tested: '已测试',
-    'Build Cleaner completed for': 'Build Cleaner 已完成清理',
+    'Build Cleaner completed for': 'Build Cleaner 已完成清理：',
     'Build Cleaner is running on': 'Build Cleaner 正在清理',
-    'Retrieving findings for': '正在获取检查结果',
-    'Retrieved findings for': '已获取检查结果',
+    'Retrieving findings for': '正在获取检查结果：',
+    'Retrieved findings for': '已获取检查结果：',
     Scrolled: '已滚动',
     'Created outline': '已创建大纲',
     Asking: '正在询问',
     Asked: '已询问',
-    'Searching Moma for': '正在搜索 Moma',
-    'Searched Moma for': '已搜索 Moma'
+    'Searching Moma for': '正在 Moma 中搜索',
+    'Searched Moma for': '已在 Moma 中搜索',
+    Executing: '正在执行',
+    Executed: '已执行',
+    Generating: '正在生成',
+    Generated: '已生成',
+    'Generating image': '正在生成图片',
+    'Generated image': '已生成图片',
+    Scheduling: '正在计划',
+    Scheduled: '已计划',
+    Fired: '已触发',
+    Cancelled: '已取消',
+    'Timed out': '已超时',
+    'Ran in the sandbox': '已在沙箱中运行',
+    'Running in the sandbox': '正在沙箱中运行',
+    'Granted permission to': '已授权',
+    Spawning: '正在启动',
+    Spawned: '已启动',
+    Switching: '正在切换',
+    Switched: '已切换',
+    Posting: '正在发布',
+    Posted: '已发布',
+    'Subscribed to': '已订阅',
+    'Unsubscribed from': '已取消订阅',
+    Checking: '正在检查',
+    Checked: '已检查',
+    Calling: '正在调用',
+    Called: '已调用',
+    'Calling MCP tool': '正在调用 MCP 工具',
+    'Called MCP tool': '已调用 MCP 工具',
+    'Running workflow': '正在运行工作流',
+    'Ran workflow': '已运行工作流',
+    'Checking command': '正在检查命令',
+    'Checking inbox': '正在检查收件箱',
+    'Compacting conversation': '正在压缩对话',
+    'Editing files': '正在编辑文件',
+    'Editing notebook': '正在编辑 Notebook',
+    'Finding files': '正在查找文件',
+    'Listing directory': '正在列出目录',
+    'Listing tasks': '正在列出任务',
+    'Listed tasks': '已列出任务',
+    Loading: '正在加载',
+    'Loading conversation': '正在加载对话',
+    'Reading file': '正在读取文件',
+    'Reading resource': '正在读取资源',
+    'Read resource': '已读取资源',
+    'Searching internal docs': '正在搜索内部文档',
+    'Searching skills': '正在搜索技能',
+    'Searching web': '正在搜索网页',
+    'Sending input': '正在发送输入',
+    'Sending message': '正在发送消息',
+    'Sent message': '已发送消息',
+    Fetching: '正在获取',
+    Fetched: '已获取',
+    Updating: '正在更新',
+    Updated: '已更新',
+    Installing: '正在安装',
+    Installed: '已安装',
+    Uninstalling: '正在卸载',
+    Uninstalled: '已卸载',
+    Enabling: '正在启用',
+    Enabled: '已启用',
+    Disabling: '正在禁用',
+    Disabled: '已禁用',
+    Adding: '正在添加',
+    Added: '已添加',
+    Removing: '正在移除',
+    Removed: '已移除',
+    Stopping: '正在停止',
+    Stopped: '已停止',
+    Pausing: '正在暂停',
+    Paused: '已暂停',
+    Retrying: '正在重试',
+    Retried: '已重试',
+    Invoking: '正在调用',
+    Invoked: '已调用',
+    Forking: '正在创建分支',
+    Forked: '已创建分支',
+    Importing: '正在导入',
+    Imported: '已导入',
+    Exporting: '正在导出',
+    Exported: '已导出',
+    Uploading: '正在上传',
+    Uploaded: '已上传',
+    Downloading: '正在下载',
+    Downloaded: '已下载',
+    Validating: '正在验证',
+    Validated: '已验证',
+    Verifying: '正在校验',
+    Verified: '已校验',
+    Inspecting: '正在检查',
+    Inspected: '已检查',
+    Clicking: '正在点击',
+    Clicked: '已点击',
+    Typing: '正在输入',
+    Typed: '已输入',
+    Navigating: '正在前往',
+    Navigated: '已前往',
+    Capturing: '正在捕获',
+    Captured: '已捕获',
+    Submitting: '正在提交',
+    Submitted: '已提交',
+    Evaluating: '正在执行',
+    Evaluated: '已执行'
   };
 
   function label(original, fallback) {
+    if (typeof original === 'string' && original.startsWith('marketplace:')) options.onMarketplaceQuery?.();
     const values = strings?.strings || strings;
     return values && own(values, original) && typeof values[original] === 'string'
       ? values[original]
@@ -2338,27 +4474,55 @@
     return `${state} ${match[2]}秒`;
   }
 
+  const discoveredFnKeys = new Set();
+  const discoveredObjKeys = new Set();
   function install(key, original, wrapper, kind, owner = window) {
     owner[key] = wrapper;
+    installedWrappers.add(wrapper);
     hooks.push({key, original, wrapper, kind, owner});
+    if (owner === window) discoveredFnKeys.add(key);
     // register records the installed hook for the owner's existing uninstall
     // path. The returned hooks array supports owners which collect them later.
     register?.(key, original, wrapper, kind, owner);
   }
 
-  const allNativeFunctions = Object.getOwnPropertyNames(window).flatMap(key => {
-    const descriptor = Object.getOwnPropertyDescriptor(window, key);
-    return descriptor?.writable && typeof descriptor.value === 'function'
-      ? [{key, original: descriptor.value, source: sourceOf(descriptor.value)}]
-      : [];
-  });
-  const nativeFunctions = allNativeFunctions.filter(entry => canWrapFunction(entry.original));
+  const allNativeFunctions = [];
+  const nativeFunctions = [];
+  const snapshotObjects = [];
+  if (options.windowSnapshot) {
+    for (const item of options.windowSnapshot.functions) {
+      bootSourceCache.set(item.original, item.source);
+      if (!item.writable) continue;
+      const entry = {key: item.key, original: item.original, source: item.source, isClass: Boolean(item.isClass)};
+      allNativeFunctions.push(entry);
+      if (!item.isClass) nativeFunctions.push(entry);
+    }
+    for (const item of options.windowSnapshot.objects) snapshotObjects.push(item);
+  } else {
+    for (const key of Object.keys(window)) {
+      const descriptor = Object.getOwnPropertyDescriptor(window, key);
+      if (!descriptor || !own(descriptor, 'value')) continue;
+      const value = descriptor.value;
+      if (typeof value === 'function') {
+        if (!descriptor.writable) continue;
+        const source = sourceOf(value);
+        if (source.endsWith('{ [native code] }')) continue;
+        const isClass = Boolean(value.prototype?.isReactComponent) || (source.charCodeAt(0) === 99 && /^class\b/.test(source));
+        const entry = {key, original: value, source, isClass};
+        allNativeFunctions.push(entry);
+        if (!isClass) nativeFunctions.push(entry);
+      } else if (value && typeof value === 'object' && value.window !== value) {
+        snapshotObjects.push({key, value});
+      }
+    }
+  }
+  const snapshotObjectsByKey = new Set(snapshotObjects.map(item => item.key));
   // React keeps these component objects stable while their render/type slots
   // remain writable. Adapt the shared slot so cached component references and
   // forwarded refs follow the same UI projection path as ordinary functions.
   const nativeComponentFunctions = [];
   const componentOwners = new Set();
-  function collectComponent(owner, displayKey) {
+  function collectComponent(owner, displayKey, rootWindowKey = null, discoveredViaFnKey = null) {
     if (!owner || typeof owner !== 'object' || componentOwners.has(owner)) return;
     const tag = Object.getOwnPropertyDescriptor(owner,'$$typeof')?.value;
     const key = tag === Symbol.for('react.forward_ref') ? 'render' : tag === Symbol.for('react.memo') ? 'type' : null;
@@ -2367,68 +4531,283 @@
     const descriptor = Object.getOwnPropertyDescriptor(owner,key);
     if (!descriptor?.writable) return;
     if (canWrapFunction(descriptor.value)) nativeComponentFunctions.push({key,owner,
-      original:descriptor.value,source:sourceOf(descriptor.value),displayKey:`${displayKey}.${key}`});
-    else collectComponent(descriptor.value,`${displayKey}.${key}`);
+      original:descriptor.value,source:sourceOf(descriptor.value),displayKey:`${displayKey}.${key}`,rootWindowKey,discoveredViaFnKey});
+    else collectComponent(descriptor.value,`${displayKey}.${key}`,rootWindowKey,discoveredViaFnKey);
   }
-  for (const key of Object.getOwnPropertyNames(window)) {
-    const descriptor = Object.getOwnPropertyDescriptor(window,key);
-    if (!descriptor || !own(descriptor,'value')) continue;
-    const owner = descriptor.value;
-    // WindowProxy globals belong to browsing contexts, not React components.
-    if (owner?.window === owner) continue;
-    collectComponent(owner,key);
-    if (!owner || typeof owner !== 'object') continue;
+  for (const {key, value: owner} of snapshotObjects) {
+    collectComponent(owner,key,key,null);
     const render = Object.getOwnPropertyDescriptor(owner,'renderer');
     if (!render?.writable || !canWrapFunction(render.value)) continue;
     const source = sourceOf(render.value);
     if (source.includes('Failed to render LaTeX: ') && source.includes('throwOnError') && source.includes('displayMode:'))
-      nativeComponentFunctions.push({key:'renderer',owner,original:render.value,source,displayKey:`${key}.renderer`});
+      nativeComponentFunctions.push({key:'renderer',owner,original:render.value,source,displayKey:`${key}.renderer`,rootWindowKey:key,discoveredViaFnKey:null});
   }
   function readBinding(name) {
     const descriptor = Object.getOwnPropertyDescriptor(window, name);
     if (descriptor && own(descriptor, 'value')) return descriptor.value;
-    return new RegExp(`^${identifier}$`).test(name) && typeof window.eval === 'function'
+    return identPattern.test(name) && typeof window.eval === 'function'
       ? window.eval(name)
       : undefined;
   }
   // Native step renderers also live inside the app's step registry. Its lookup
   // and provider override merge both identify that same owner without executing
   // a renderer or traversing arbitrary objects.
-  const registryName = nativeFunctions.map(entry => entry.source.match(new RegExp(
-    `\\?(${identifier})\\[${identifier}\\]:void 0\\)\\?\\.isRendered\\(`
-  ))?.[1]).find(Boolean) ?? nativeFunctions.filter(entry => entry.source.includes('.stepRenderers') &&
-    entry.source.includes('useMemo') && entry.source.includes('.Provider')).map(entry => entry.source.match(new RegExp(
-      `\\?\\{\\.\\.\\.(${identifier}),\\.\\.\\.${identifier}\\}:\\1(?![\\w$])`
-    ))?.[1]).find(Boolean);
+  const registryLookupRe = new RegExp(`\\?(${identifier})\\[${identifier}\\]:void 0\\)\\?\\.isRendered\\(`);
+  const registryMergeRe = new RegExp(`\\?\\{\\.\\.\\.(${identifier}),\\.\\.\\.${identifier}\\}:\\1(?![\\w$])`);
+  let registryName = null;
+  for (const entry of nativeFunctions) {
+    if (entry.source.includes('?.isRendered(')) {
+      const m = registryLookupRe.exec(entry.source);
+      if (m) { registryName = m[1]; if (!entry.owner || entry.owner === window) discoveredFnKeys.add(entry.key); break; }
+    }
+  }
+  if (!registryName) {
+    for (const entry of nativeFunctions) {
+      if (entry.source.includes('.stepRenderers') && entry.source.includes('useMemo') && entry.source.includes('.Provider')) {
+        const m = registryMergeRe.exec(entry.source);
+        if (m) { registryName = m[1]; if (!entry.owner || entry.owner === window) discoveredFnKeys.add(entry.key); break; }
+      }
+    }
+  }
   let stepRegistry;
   try { stepRegistry = registryName && readBinding(registryName); } catch { /* A changed registry remains native. */ }
+  const nativeFunctionByOriginal = new Map(nativeFunctions.map(entry => [entry.original, entry]));
+  const stepRegistryAdded = [];
   if (stepRegistry && typeof stepRegistry.generic?.renderer === 'function' &&
     typeof stepRegistry.systemMessage?.renderer === 'function') {
-    const globalFunctions = new Map(nativeFunctions.map(entry => [entry.original,entry]));
     for (const [stepKind, owner] of Object.entries(stepRegistry)) {
       const original = owner?.renderer;
       if (!canWrapFunction(original)) continue;
-      const existing = globalFunctions.get(original);
+      const existing = nativeFunctionByOriginal.get(original);
       if (existing) {
         (existing.stepKinds ??= new Set()).add(stepKind);
         (existing.registryOwners ??= []).push({owner,key:'renderer',displayKey:`${registryName}.${stepKind}.renderer`});
         continue;
       }
-      nativeFunctions.push({key:'renderer',owner,stepKinds:new Set([stepKind]),original,source:sourceOf(original),displayKey:`${registryName}.${stepKind}.renderer`});
+      const entry = {key:'renderer',owner,stepKinds:new Set([stepKind]),original,source:sourceOf(original),displayKey:`${registryName}.${stepKind}.renderer`,isClass:false};
+      nativeFunctions.push(entry);
+      stepRegistryAdded.push(entry);
+      nativeFunctionByOriginal.set(original, entry);
     }
   }
+  const nativeFunctionByKey = new Map();
+  for (const entry of nativeFunctions) {
+    if (!nativeFunctionByKey.has(entry.key)) nativeFunctionByKey.set(entry.key, entry);
+  }
+  function findNativeFunction(name) {
+    const entry = nativeFunctionByKey.get(name);
+    if (entry && (!entry.owner || entry.owner === window)) discoveredFnKeys.add(entry.key);
+    return entry;
+  }
+  const escapeRegex = text => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  function buildMarkerMatcher(markers) {
+    const unique = [...new Set(markers)].sort((a, b) => b.length - a.length);
+    const implications = new Map();
+    const overlaps = new Set();
+    const prefixes = new Set();
+    for (let i = 0; i < unique.length; i++) {
+      const m = unique[i];
+      const implied = [m];
+      for (let j = i + 1; j < unique.length; j++) {
+        if (m.includes(unique[j])) implied.push(unique[j]);
+      }
+      implications.set(m, implied);
+      for (let len = 1; len < m.length; len++) prefixes.add(m.slice(0, len));
+    }
+    for (const m of unique) {
+      for (let start = 1; start < m.length; start++) {
+        if (prefixes.has(m.slice(start))) { overlaps.add(m); break; }
+      }
+    }
+    const regex = unique.length ? new RegExp(unique.map(escapeRegex).join('|'), 'g') : null;
+    return { regex, implications, overlaps };
+  }
+  // Single-pass marker index over all global functions (classes + non-classes + step registry)
+  // replaces ~100 full-window linear scans with O(1) candidate lookups.
+  const scanMarkers = [
+    '/3600', 'progressMessage', 'directoryPathUri', '"Running command"', '"Ran":"ran"',
+    '"file":"files"', 'titlePrefix??""', 'Model unavailable, retrying', '.hookName]',
+    '"sidecar-logs-content"', '"animate-shimmer-text"', '"agent-loading"', 'draftKey:',
+    '`task__${', '"Accumulated State"', 'statusLineText:', 'faviconDataUrl:',
+    '"idle-status-text"', '!text-clip', '"Task Log"', '.system_generated',
+    'saveFileWithDialog', 'exportAsPdf', 'showNotification({title:', 'quotaInfo',
+    'RATE_LIMIT_EXCEEDED', 'Confirm sensitive action', 'waitingSteps[0]', '`agent-finished-${',
+    'getEnableNotificationsForSpecialEvents', 'shouldShowCopiedFeedback',
+    'addHookToHandler:', 'hooks.json', 'untrusted-sidecar-warning-${',
+    'return"Scratchpad"', '||"Rule"', '"Side Question"', 'side-question-tool-status',
+    '"home-greeting"', 'Always allow ', 'This app is blocked for computer use.',
+    '"Custom schedule"', '`Next run ${', '`Tomorrow ${', ' is no longer available. Runs use ',
+    '.window.trim().toLowerCase()', '"Daily limit"', '.toLowerCase()!=="browser"',
+    '.toLowerCase()!=="computer"', '==="computer"', 'resolvedRole:',
+    'Save rule to always allow ', '.sidecarView;', 'dataset.testid="sidecar-iframe"',
+    'trajectoryMetadata?.subagentSpec', '"subagent-tab-header-title"', 'group:"Subagents"',
+    'Waiting to confirm a sensitive action', '"customization-card"', 'plugin-detail-tabpanel',
+    '"plugin-detail-footer"', 'http://cs/', 'titleId:', 'otherSidecars:',
+    'plugin-suggested-prompt-row', 'copyPath:', 'sidecar-row-${', '"plugin-sidecar-modal"',
+    'return{plugin:', 'breadcrumb-name-skeleton', '.installedPlugins)?.name', '{selector:',
+    '.getCachedCatalogEntry(', 'case "singleEdit":return"single edit"',
+    '"The agent has encountered an internal error."', '.pluginAuthProvider',
+    '"Going forward"', 'toLocaleTimeString("en-US"', '"Validation timed out."',
+    'resourceManagementProps:', 'onSelectSot:', '`Unnamed skill ${',
+    '"running-items-panel"', 'agent-selector-label', '"auth-status"', '"AgentManagerInputBox"',
+    'endIndexExclusive:', 'onDisabledAccess', 'WORKTREE_SELECTOR_TOGGLE',
+    '.addPlaceholderProject(', 'pluginCardAutoResume', 'createStartProgress:',
+    'reviewCommentsSubscription:', '.toasts.map(', 'getMcpAppResource:',
+    'supportsModelContext:', 'Cost summary:', 'image-diff-view', 'remarkPlugins:',
+    'resolveUrl:', 'case "recording":', 'conversation-navigator-group-card',
+    'sparseNoticeSteps:', 'shouldAnnounce:', 'subagent-group-collapsible',
+    '"feed-card-step-progress"', 'sidebar_inbox_resolved_state', '"ephemeral-tool-status"',
+    'remote-automation-chat-card', 'cloud-trigger-detail-edit-in-chat',
+    'MermaidDiagramComponent not found', '"Stop All Subagents"', 'auxArtifactViewState:'
+  ];
+  const emptyEntryList = [];
+  const fnByMarker = new Map();
+  const allByMarker = new Map();
+  const symbolCache = options.symbolCache ?? null;
+  let cacheMismatch = false;
+  const discoveredMarkerMap = Object.create(null);
+  {
+    const indexedEntries = stepRegistryAdded.length ? [...allNativeFunctions, ...stepRegistryAdded] : allNativeFunctions;
+    if (symbolCache?.mMap && typeof symbolCache.mMap === 'object') {
+      const indexedById = new Map();
+      for (let i = 0; i < indexedEntries.length; i++) {
+        const entry = indexedEntries[i];
+        entry._idx = i;
+        indexedById.set(entry.displayKey ?? entry.key, entry);
+      }
+      for (const [marker, ids] of Object.entries(symbolCache.mMap)) {
+        if (!Array.isArray(ids)) { cacheMismatch = true; break; }
+        for (let i = 0; i < ids.length; i++) {
+          const entry = indexedById.get(ids[i]);
+          if (!entry || !entry.source.includes(marker)) { cacheMismatch = true; break; }
+          let allList = allByMarker.get(marker);
+          if (!allList) { allList = []; allByMarker.set(marker, allList); }
+          if (allList[allList.length - 1] !== entry) allList.push(entry);
+          if (!entry.isClass) {
+            let fnList = fnByMarker.get(marker);
+            if (!fnList) { fnList = []; fnByMarker.set(marker, fnList); }
+            if (fnList[fnList.length - 1] !== entry) fnList.push(entry);
+          }
+        }
+        if (cacheMismatch) break;
+      }
+    } else {
+      const matcher = buildMarkerMatcher(scanMarkers);
+      if (matcher.regex && indexedEntries.length) {
+        const starts = new Int32Array(indexedEntries.length + 1);
+        const parts = new Array(indexedEntries.length);
+        let offset = 0;
+        for (let i = 0; i < indexedEntries.length; i++) {
+          indexedEntries[i]._idx = i;
+          starts[i] = offset;
+          parts[i] = indexedEntries[i].source;
+          offset += indexedEntries[i].source.length + 1;
+        }
+        starts[indexedEntries.length] = offset;
+        const megaSource = parts.join('\0');
+        const n = indexedEntries.length;
+        const ownerIndex = pos => {
+          let lo = 0, hi = n - 1;
+          while (lo < hi) {
+            const mid = (lo + hi + 1) >> 1;
+            if (starts[mid] <= pos) lo = mid; else hi = mid - 1;
+          }
+          return lo;
+        };
+        matcher.regex.lastIndex = 0;
+        let match;
+        while ((match = matcher.regex.exec(megaSource)) !== null) {
+          const token = match[0];
+          const entry = indexedEntries[ownerIndex(match.index)];
+          const impliedList = matcher.implications.get(token);
+          for (let i = 0; i < impliedList.length; i++) {
+            const marker = impliedList[i];
+            let allList = allByMarker.get(marker);
+            if (!allList) { allList = []; allByMarker.set(marker, allList); }
+            if (allList[allList.length - 1] !== entry) allList.push(entry);
+            if (!entry.isClass) {
+              let fnList = fnByMarker.get(marker);
+              if (!fnList) { fnList = []; fnByMarker.set(marker, fnList); }
+              if (fnList[fnList.length - 1] !== entry) fnList.push(entry);
+            }
+          }
+          if (matcher.overlaps.has(token)) matcher.regex.lastIndex = match.index + 1;
+        }
+      }
+      for (const [marker, list] of allByMarker) {
+        const ids = [];
+        for (let i = 0; i < list.length; i++) {
+          const entry = list[i];
+          ids.push(entry.displayKey ?? entry.key);
+          if (!entry.owner || entry.owner === window) discoveredFnKeys.add(entry.key);
+        }
+        if (ids.length) discoveredMarkerMap[marker] = ids;
+      }
+    }
+  }
+  const byMarker = marker => fnByMarker.get(marker) ?? emptyEntryList;
+  const byMarkerAll = marker => allByMarker.get(marker) ?? emptyEntryList;
+  const byAnyMarker = markers => {
+    let single = null, seen = null;
+    for (let i = 0; i < markers.length; i++) {
+      const list = fnByMarker.get(markers[i]);
+      if (!list || !list.length) continue;
+      if (!single && !seen) { single = list; continue; }
+      if (!seen) { seen = new Set(single); single = null; }
+      for (let j = 0; j < list.length; j++) seen.add(list[j]);
+    }
+    if (single) return single;
+    return seen ? [...seen].sort((a, b) => a._idx - b._idx) : emptyEntryList;
+  };
+  const byMarkerWithComponents = marker => {
+    const base = byMarker(marker);
+    return nativeComponentFunctions.length ? [...base, ...nativeComponentFunctions] : base;
+  };
+  const reactBindingCache = new Map();
   function reactFor(source) {
-    const owners = new Set([...source.matchAll(new RegExp(`(${identifier})\\.createElement\\(`,'g'))].map(match => match[1]));
-    for (const name of owners) {
+    if (!source || !source.includes('.createElement(')) return null;
+    reactOwnerPattern.lastIndex = 0;
+    let match;
+    const seen = new Set();
+    while ((match = reactOwnerPattern.exec(source)) !== null) {
+      const name = match[1];
+      if (seen.has(name)) continue;
+      seen.add(name);
       let candidate;
-      try { candidate = readBinding(name); } catch { continue; }
-      if (typeof candidate?.cloneElement === 'function' && typeof candidate?.isValidElement === 'function') return candidate;
+      if (reactBindingCache.has(name)) {
+        candidate = reactBindingCache.get(name);
+      } else {
+        try { candidate = readBinding(name); } catch { candidate = null; }
+        candidate = typeof candidate?.cloneElement === 'function' && typeof candidate?.isValidElement === 'function' ? candidate : null;
+        reactBindingCache.set(name, candidate);
+      }
+      if (candidate) return candidate;
     }
     return null;
   }
+  const prefixStaleValues = {
+    Working: '等待中',
+    Running: '运行中',
+    Scheduled: '定时任务',
+    'Failed to edit': '编辑失败',
+    'Failed to build': '构建失败',
+    'Executing notebook': '正在执行笔记本',
+    'Executed notebook': '已执行笔记本',
+    'Failed to execute notebook': '执行笔记本失败',
+    'Executing notebook cells': '正在执行笔记本单元格',
+    'Executed notebook cells': '已执行笔记本单元格',
+    'Failed to execute notebook cells': '执行笔记本单元格失败',
+    'Build Cleaner completed for': 'Build Cleaner 已完成清理',
+    'Retrieving findings for': '正在获取检查结果',
+    'Retrieved findings for': '已获取检查结果',
+  };
   function fixed(original) {
     const key = original === 'ran' ? 'Ran' : original === 'edited' ? 'Edited' : original;
-    return own(prefixLabels, key) ? label(key, prefixLabels[key]) : original;
+    if (!own(prefixLabels, key)) return original;
+    const scoped = label('tool-prefix:' + key, '');
+    if (scoped) return scoped;
+    const translated = label(key, prefixLabels[key]);
+    return own(prefixStaleValues, key) && translated === prefixStaleValues[key] ? prefixLabels[key] : translated;
   }
   function timerDuration(text) {
     const seconds = /^(\d+(?:\.\d+)?) seconds?$/.exec(text);
@@ -2438,7 +4817,7 @@
     return [...text.matchAll(/(\d+(?:\.\d+)?)([hms])/g)]
       .map(([,value,unit]) => value+' '+label('timer-unit:'+unit,units[unit])).join(' ');
   }
-  const elapsedEntry = nativeFunctions.find(({source}) => ['Math.floor(','/3600','%=60','}h ${','}m ${']
+  const elapsedEntry = byMarker('/3600').find(({source}) => ['Math.floor(','/3600','%=60','}h ${','}m ${']
     .every(marker => source.includes(marker)));
   if (elapsedEntry) install(elapsedEntry.key,elapsedEntry.original,function elapsedDuration(...args) {
     return timerDuration(Reflect.apply(elapsedEntry.original,this,args));
@@ -2507,7 +4886,7 @@
   const relativeAgentRoles = {'Parent Agent':'父智能体','Root Agent':'根智能体','External Agent':'外部智能体'};
   function messageAgentName(name) {
     if (own(relativeAgentRoles,name)) return label('message-role:'+name,relativeAgentRoles[name]);
-    if (name === '@coordinator') return '@'+label('swarm-ui:Coordinator','协调员');
+    if (name === '@coordinator') return label('message-role:@coordinator','@coordinator');
     // The native message address is either a relationship or "role (typeName)".
     // Only its final type field belongs to the built-in type dictionary.
     const typed = /^([\s\S]*) \(([^()]+)\)$/.exec(name);
@@ -2582,8 +4961,8 @@
   function compileFormatter(source, localize = fixed, lexicalNames = []) {
     const tokens = new Set(source.match(/[A-Za-z_$][\w$]*/g));
     const names = [], values = [];
-    for (const name of Object.getOwnPropertyNames(window)) {
-      if (!tokens.has(name) || !new RegExp(`^${identifier}$`).test(name)) continue;
+    for (const name of tokens) {
+      if (!identPattern.test(name)) continue;
       const descriptor = Object.getOwnPropertyDescriptor(window, name);
       if (!descriptor || !own(descriptor, 'value')) continue;
       names.push(name);values.push(descriptor.value);
@@ -2603,13 +4982,16 @@
     const originalSource = entry.source ?? sourceOf(entry.original);
     let source = originalSource;
     for (const word of words) source = source.split(JSON.stringify(word)).join(`(__chStatusLabel(${JSON.stringify(word)}))`);
-    for (const word of templates) source = source.split('`' + word + ' ${').join('`${__chStatusLabel(' + JSON.stringify(word) + ')} ${');
+    for (const word of templates) {
+      source = source.split('`' + word + ' ${').join('`${__chStatusLabel(' + JSON.stringify(word) + ')} ${');
+      source = source.split(JSON.stringify(word + ' ') + '+').join(`(__chStatusLabel(${JSON.stringify(word)})+" ")+`);
+    }
     return source === originalSource ? null : compileFormatter(source, localize, lexicalNames);
   }
 
   let prefixEntry = null;
   let transitionEntry = null;
-  for (const entry of nativeFunctions) {
+  for (const entry of byMarker('progressMessage')) {
     const {key, source} = entry;
     if (!['prefix', 'content', 'progressMessage', 'customTitle', 'tooltipText']
       .every(prop => new RegExp(`\\b${prop}\\s*:`).test(source))) continue;
@@ -2638,10 +5020,11 @@
     if (prefixEntry) break;
   }
 
-  const pathEntry = nativeFunctions.find(entry => entry.source.includes('directoryPathUri') && entry.source.includes('read_file') && entry.source.includes('`Searching ${'));
-  const runningEntry = nativeFunctions.find(entry => entry.source.includes('"Running command"') && entry.source.includes('"Exploring"') && entry.source.includes('toolSummary:'));
-  const groupEntry = nativeFunctions.find(entry => /\bsteps\s*:/.test(entry.source) && /\bisRunning\s*:/.test(entry.source) && entry.source.includes('"Ran":"ran"') && entry.source.includes('"Explored"'));
-  const groupItemsEntry = nativeFunctions.find(entry => entry.source.includes('"file":"files"') && entry.source.includes('"artifact":"artifacts"'));
+  const pathEntry = byMarker('directoryPathUri').find(entry => entry.source.includes('directoryPathUri') && entry.source.includes('read_file') &&
+    (entry.source.includes('`Searching ${') || entry.source.includes('"Searching "+')));
+  const runningEntry = byMarker('"Running command"').find(entry => entry.source.includes('"Running command"') && entry.source.includes('"Exploring"') && entry.source.includes('toolSummary:'));
+  const groupEntry = byMarker('"Ran":"ran"').find(entry => /\bsteps\s*:/.test(entry.source) && /\bisRunning\s*:/.test(entry.source) && entry.source.includes('"Ran":"ran"') && entry.source.includes('"Explored"'));
+  const groupItemsEntry = byMarker('"file":"files"').find(entry => entry.source.includes('"file":"files"') && entry.source.includes('"artifact":"artifacts"'));
   if (groupItemsEntry) {
     const nouns = {file:'文件',files:'文件',artifact:'交付物',artifacts:'交付物'};
     install(groupItemsEntry.key,groupItemsEntry.original,function summaryItems(...args) {
@@ -2649,7 +5032,7 @@
       return own(nouns,text) ? label(text,nouns[text]) : text;
     },'status-group-items');
   }
-  const summaryInfoEntry = nativeFunctions.find(entry => entry.source.includes('titlePrefix??""') &&
+  const summaryInfoEntry = byMarker('titlePrefix??""').find(entry => entry.source.includes('titlePrefix??""') &&
     entry.source.includes('titleParts') && entry.source.includes('case "fileDiff"') && entry.source.includes('.join(" ")'));
   if (summaryInfoEntry) install(summaryInfoEntry.key,summaryInfoEntry.original,function summaryRenderInfo(info,...args) {
     if (!info) return Reflect.apply(summaryInfoEntry.original,this,[info,...args]);
@@ -2682,10 +5065,15 @@
     }
     if (!localized) continue;
     let enabled = true;
+    const formatGroupSummary = text => text
+      .replace(/(?:, | and )(?=(?:已查看|已运行|已编辑))/g, '，')
+      .replace(/(已查看|已运行|已编辑)\s+(\d+)\s*(文件|交付物)/g, '$1 $2 个$3')
+      .replace(/(已查看|已运行|已编辑)\s+(\d+)\s*(命令)/g, '$1 $2 条$3')
+      .replace(/(已查看|已运行|已编辑)\s+(文件|交付物|命令)/g, '$1$2');
     const wrapper = function statusFormatter(...args) {
       if (enabled) {
         try {
-          const value = Reflect.apply(localized, this, args);
+          let value = Reflect.apply(localized, this, args);
           // Running summaries can reuse the same managed result title as the
           // expanded card. Supplied tool actions and summaries retain ownership.
           if (entry === runningEntry && args[0]?.step?.case === 'generic') {
@@ -2693,6 +5081,14 @@
             const supplied = [metadata?.toolAction,metadata?.toolSummary].some(text => typeof text === 'string' && text.trim());
             const title = !supplied && managedItemTitle(step.step.value,metadata);
             if (title && value === `${fixed(title.prefix)} ${title.original}`) return `${title.translatedPrefix ?? fixed(title.prefix)} ${title.translated}`;
+          }
+          if (entry === runningEntry && typeof value === 'string' && !args[0]?.toolAction && !args[0]?.command) {
+            value = value
+              .replace(/^(正在编辑|正在查看)\s+(\d+)\s*(文件|交付物)$/, '$1 $2 个$3')
+              .replace(/^(正在编辑|正在查看)\s+(文件|交付物)$/, '$1$2');
+          }
+          if (entry === groupEntry && typeof value === 'string' && !args[0]?.isRunning && value !== args[0]?.focus) {
+            value = formatGroupSummary(value);
           }
           return value;
         } catch {
@@ -2712,7 +5108,7 @@
   // elements. Adapt only their fixed source templates and retain the native
   // initialization branch. Their global lexical selector/table bindings are
   // captured explicitly; the compiled helper runs once and is never retried.
-  for (const entry of nativeFunctions.filter(entry => entry.source.includes('Model unavailable, retrying') ||
+  for (const entry of byAnyMarker(['Model unavailable, retrying', '.hookName]']).filter(entry => entry.source.includes('Model unavailable, retrying') ||
     (entry.source.includes('.hookName]') && entry.source.includes('3E4') && entry.source.includes('setInterval')))) {
     let source = entry.source;
     const lexicalNames = [];
@@ -2728,6 +5124,14 @@
         (_,seconds,suffix) => '`' + '${__chStatusLabel("Model unavailable, retrying in {seconds}s",'+seconds+')}'+ '${'+suffix+'}`');
       source = source.replace(/`Model unavailable, retrying\$\{([\w$]+)\}`/g,
         (_,suffix) => '`' + '${__chStatusLabel("Model unavailable, retrying")}${'+suffix+'}`');
+      source = source.replace(/"Model unavailable, retrying in "\+([\w$.()]+)\+"s \(attempt "\+([\w$.()]+)\+"\/"\+([\w$.()]+)\+"\)"/g,
+        (_,seconds,current,total) => `(__chStatusLabel("Model unavailable, retrying in {seconds}s",${seconds})+__chStatusLabel(" (attempt {current}/{total})",${current},${total}))`);
+      source = source.replace(/"Model unavailable, retrying in "\+([\w$.()]+)\+"s"/g,
+        (_,seconds) => `__chStatusLabel("Model unavailable, retrying in {seconds}s",${seconds})`);
+      source = source.replace(/"Model unavailable, retrying \(attempt "\+([\w$.()]+)\+"\/"\+([\w$.()]+)\+"\)"/g,
+        (_,current,total) => `(__chStatusLabel("Model unavailable, retrying")+__chStatusLabel(" (attempt {current}/{total})",${current},${total}))`);
+      source = source.replace(/([:?]\s*)"Model unavailable, retrying"/g,
+        '$1__chStatusLabel("Model unavailable, retrying")');
     } else {
       const table = source.match(new RegExp(`\\?(${identifier})\\[${identifier}\\.hookName\\]`))?.[1];
       if (!table) continue;
@@ -2745,7 +5149,7 @@
         if (text === 'Model unavailable, retrying in {seconds}s') return label(text,'模型暂不可用，{seconds} 秒后重试').replace('{seconds}',first);
         if (text === 'Model unavailable, retrying') return label(text,'模型暂不可用，正在重试');
         const duration = /^(?:(\d+)m )?(\d+)s$/.exec(text);
-        return duration ? `${duration[1] ? `${duration[1]}分 ` : ''}${duration[2]}秒` : fixed(text);
+        return duration ? timerDuration(text) : fixed(text);
       },lexicalNames);
     } catch { continue; }
     install(entry.key,entry.original,function nativeStatusHook(...args) {
@@ -2756,7 +5160,7 @@
   // This viewer is declared in the app's classic global script; its React and
   // error helpers are global bindings. Translate only its fallback expressions,
   // so a real log equal to the English placeholder remains byte-for-byte intact.
-  const logEntry = nativeFunctions.find(entry => entry.source.includes('"sidecar-logs-content"') &&
+  const logEntry = byMarker('"sidecar-logs-content"').find(entry => entry.source.includes('"sidecar-logs-content"') &&
     entry.source.includes('"Loading logs..."') && entry.source.includes('||"No logs available."'));
   if (logEntry) {
     let localized;
@@ -2770,9 +5174,9 @@
   }
 
 
-  const shimmerEntry = nativeFunctions.find(entry => entry.source.includes('"animate-shimmer-text"') && /\bchildren\s*:/.test(entry.source) && /\bactive\s*:/.test(entry.source));
+  const shimmerEntry = byMarker('"animate-shimmer-text"').find(entry => entry.source.includes('"animate-shimmer-text"') && /\bchildren\s*:/.test(entry.source) && /\bactive\s*:/.test(entry.source));
 
-  const loadingEntry = nativeFunctions.find(entry => entry.source.includes('"agent-loading"') &&
+  const loadingEntry = byMarker('"agent-loading"').find(entry => entry.source.includes('"agent-loading"') &&
     entry.source.includes('loadingStateTextOverride:') && entry.source.includes('"Compacting"') && entry.source.includes('"Working"'));
   if (loadingEntry) {
     let localized;
@@ -2784,7 +5188,7 @@
   const automationDraftCopy = 'Guide me through creating an automated task';
   const automationDraftTag = '[/automation](slashCommand;automation) ';
   const automationDraftPrompt = automationDraftTag + automationDraftCopy;
-  const automationDraftEntry = nativeFunctions.find(entry => ['goToHome:','draftKey:','useCallback', '='+JSON.stringify(automationDraftPrompt)]
+  const automationDraftEntry = byMarker('draftKey:').find(entry => ['goToHome:','draftKey:','useCallback', '='+JSON.stringify(automationDraftPrompt)]
     .every(marker => entry.source.includes(marker)));
   if (automationDraftEntry) {
     let localized;
@@ -2797,7 +5201,7 @@
     },'default-prompt');
   }
 
-  const backgroundConsumer = nativeFunctions.find(entry => entry.source.includes('`task__${') && entry.source.includes('isRunning'));
+  const backgroundConsumer = byMarker('`task__${').find(entry => entry.source.includes('`task__${') && entry.source.includes('isRunning'));
   if (backgroundConsumer) for (const match of backgroundConsumer.source.matchAll(new RegExp(`${identifier}\\(${identifier},(${identifier})\\)`,'g'))) {
     let owner;
     try { owner = readBinding(match[1]); } catch { continue; }
@@ -2818,7 +5222,7 @@
       ? label('conversation-section:skill_used','已使用的技能') : section?.title;
   }
   // Compose the owned section title before attaching its verbatim content.
-  const accumulatedFallbackEntry = nativeFunctions.find(entry => entry.source.includes('"Accumulated State"') &&
+  const accumulatedFallbackEntry = byMarker('"Accumulated State"').find(entry => entry.source.includes('"Accumulated State"') &&
     entry.source.includes('renderInfo') && entry.source.includes('itemKey:'));
   if (accumulatedFallbackEntry) {
     let localized;
@@ -2844,7 +5248,7 @@
     const time = /^ \((\d+)s\)$/.exec(text.slice(native.length));
     return time ? prefix + native.slice(browserPrefix.length) + `（${time[1]} 秒）` : text;
   }
-  const browserActivityEntry = nativeFunctions.find(entry => ['statusLineText:', 'thinkingLabel:', 'latestIntentText',
+  const browserActivityEntry = byMarker('statusLineText:').find(entry => ['statusLineText:', 'thinkingLabel:', 'latestIntentText',
     'phaseStartedAtMs', browserPrefix].every(marker => entry.source.includes(marker)));
   if (browserActivityEntry) install(browserActivityEntry.key,browserActivityEntry.original,function nativeBrowserActivity(input) {
     const result = Reflect.apply(browserActivityEntry.original,this,arguments);
@@ -2852,7 +5256,7 @@
     const thinking = result.thinkingLabel;
     if (thinking && result.statusLineText === browserPrefix + browserSeparator + thinking) {
       const time = /^Thinking \((\d+)s\)…$/.exec(thinking);
-      const localized = time ? label('browser-thinking:timed','正在思考（{seconds} 秒）…').replace('{seconds}',() => time[1])
+      const localized = time ? label('browser-thinking:timed','正在思考 {seconds} 秒…').replace('{seconds}',() => time[1])
         : thinking === 'Thinking…' ? label('Thinking...','正在思考…') : null;
       if (localized) return {...result,thinkingLabel:localized,statusLineText:label(browserPrefix,'正在使用浏览器') + browserSeparator + localized};
     }
@@ -2864,7 +5268,7 @@
 
   // Without a store snapshot the hook builds its own prefix; everything after
   // the separator in that branch is the browser's original intent.
-  const browserSummaryEntry = nativeFunctions.find(entry => ['faviconDataUrl:', '.useSyncExternalStore)', '.statusLineText',
+  const browserSummaryEntry = byMarker('faviconDataUrl:').find(entry => ['faviconDataUrl:', '.useSyncExternalStore)', '.statusLineText',
     'getSubagentStepIntents', browserPrefix].every(marker => entry.source.includes(marker)));
   if (browserSummaryEntry) install(browserSummaryEntry.key,browserSummaryEntry.original,function nativeBrowserSummary(...args) {
     const result = Reflect.apply(browserSummaryEntry.original,this,args);
@@ -2876,27 +5280,81 @@
   // Keep the idle owner's fallback labels and count templates on one source
   // path. Browser activity and other supplied text can equal those labels, so
   // translate only the literals before either native display branch receives it.
-  const idleStatusEntry = nativeFunctions.find(entry => entry.source.includes('"idle-status-text"') &&
+  const idleStatusEntry = byMarker('"idle-status-text"').find(entry => entry.source.includes('"idle-status-text"') &&
     entry.source.includes('mentionsSubagents:') && entry.source.includes('mentionsTasks:'));
-  const idleHelperName = idleStatusEntry?.source.match(new RegExp(`=(${identifier})\\("direct"\\)`))?.[1];
+  const idleHelperCall = idleStatusEntry?.source.match(new RegExp(`=\\s*(${identifier})\\(\\s*("direct")?\\s*\\)`));
+  const idleHelperName = idleHelperCall?.[1];
+  const idleHelperArg = idleHelperCall?.[2] ?? '';
   let idleHelper;
   try { idleHelper = idleHelperName && readBinding(idleHelperName); } catch { /* Keep a changed native helper intact. */ }
+  const formatIdleStatusLabel = (text,count,noun) => {
+    if (text === 'accumulated items') {
+      const translated = label(text,'累计项');
+      return translated === '累计项目' ? '累计项' : translated;
+    }
+    if (text === 'Waiting for your approval') return label(text,'等待你批准');
+    if (text === 'Waiting for subagent') {
+      const translated = label(text,'正在等待子智能体');
+      return translated === '正在等待子代理' ? '正在等待子智能体' : translated;
+    }
+    if (text === 'waiting-timers') return `正在等待 ${count} 个倒计时`;
+    if (text === 'waiting-timer') {
+      if (count === 'timer') return '正在等待倒计时';
+      const timed = /^([\d.]+)([smhd]) timer$/i.exec(count);
+      return timed ? `正在等待 ${timed[1]} ${({s:'秒',m:'分钟',h:'小时',d:'天'})[timed[2].toLowerCase()]}倒计时` : `正在等待 ${count}`;
+    }
+    if (text === 'Working') return fixed(text);
+    const nouns = {'subagents/tasks':'子智能体/任务',subagent:'子智能体',subagents:'子智能体',task:'任务',tasks:'任务'};
+    const subject = own(nouns,noun) ? nouns[noun] : '';
+    if (text === 'running-count') return `${count} 个${subject}运行中`;
+    return subject ? `${count} 个${subject}已阻塞` : `${count} 项已阻塞`;
+  };
+  const rewriteIdleHelperSource = originalSource => {
+    let source = originalSource.replace(/`\$\{([^{}]+)\} \$\{([^{}]+)\} running`/g,
+      (_,count,noun) => `__chStatusLabel("running-count",${count},${noun})`);
+    source = source.replace(/`\$\{([^{}]+)\} \$\{([^{}]+)\} blocked`/g,
+      (_,count,noun) => `__chStatusLabel("blocked-count",${count},${noun})`);
+    source = source.replace(/`\$\{([^{}]+)\} blocked`/g,
+      (_,count) => `__chStatusLabel("blocked-count",${count})`);
+    source = source.replace(/`Waiting for \$\{([\w$]+)\} timers`/g,
+      (_,count) => `__chStatusLabel("waiting-timers",${count})`);
+    source = source.replace(/`Waiting for \$\{([\w$]+)\}`/g,
+      (_,timer) => `__chStatusLabel("waiting-timer",${timer})`);
+    source = source.split('"accumulated items"').join('__chStatusLabel("accumulated items")');
+    source = source.replace(/\.join\(", "\)/g, '.join("，")');
+    return source;
+  };
   if (idleStatusEntry) {
     let callerSource = idleStatusEntry.source;
-    if (typeof idleHelper === 'function') {
+    const idleHelperEntry = !idleHelperArg && idleHelperName
+      ? findNativeFunction(idleHelperName) ?? null : null;
+    let helperWrappedDirectly = false;
+    if (idleHelperEntry) {
+      const originalSource = idleHelperEntry.source;
+      const source = rewriteIdleHelperSource(originalSource);
+      if (source !== originalSource) {
+        const helperLexical = [];
+        for (const match of source.matchAll(new RegExp(`${identifier}\\(${identifier},(${identifier})\\)|\\.useContext\\)\\((${identifier})\\)`,'g'))) {
+          const name = match[1] || match[2];
+          let binding;
+          try { binding = readBinding(name); } catch { continue; }
+          if (typeof binding?.selector === 'function' || binding?.Provider) helperLexical.push(name);
+        }
+        try {
+          const localizedHelper = compileFormatter(source, formatIdleStatusLabel, helperLexical);
+          install(idleHelperEntry.key, idleHelperEntry.original, function nativeIdleSummaryHook(...args) {
+            return Reflect.apply(localizedHelper, this, args);
+          }, 'status-idle-helper', idleHelperEntry.owner ?? window);
+          helperWrappedDirectly = true;
+        } catch { /* Fall back to inline rewrite in idleStatusEntry below. */ }
+      }
+    }
+    if (!helperWrappedDirectly && typeof idleHelper === 'function') {
       const originalSource = sourceOf(idleHelper);
-      let source = originalSource.replace(/`\$\{([^{}]+)\} \$\{([^{}]+)\} running`/g,
-        (_,count,noun) => `__chStatusLabel("running-count",${count},${noun})`);
-      source = source.replace(/`\$\{([^{}]+)\} \$\{([^{}]+)\} blocked`/g,
-        (_,count,noun) => `__chStatusLabel("blocked-count",${count},${noun})`);
-      source = source.replace(/`\$\{([^{}]+)\} blocked`/g,
-        (_,count) => `__chStatusLabel("blocked-count",${count})`);
-      source = source.replace(/`Waiting for \$\{([\w$]+)\} timers`/g,
-        (_,count) => `__chStatusLabel("waiting-timers",${count})`);
-      source = source.replace(/`Waiting for \$\{([\w$]+)\}`/g,
-        (_,timer) => `__chStatusLabel("waiting-timer",${timer})`);
-      source = source.split('"accumulated items"').join('__chStatusLabel("accumulated items")');
-      if (source !== originalSource) callerSource = callerSource.replace(`${idleHelperName}("direct")`,`(${source})("direct")`);
+      const source = rewriteIdleHelperSource(originalSource);
+      if (source !== originalSource) {
+        callerSource = callerSource.replace(`${idleHelperName}(${idleHelperArg})`,`(${source})(${idleHelperArg})`);
+      }
     }
     for (const text of ['Waiting for your approval','Waiting for subagent','Working'])
       callerSource = callerSource.split(JSON.stringify(text)).join(`__chStatusLabel(${JSON.stringify(text)})`);
@@ -2910,21 +5368,7 @@
       }
       let localized;
       try {
-        localized = compileFormatter(callerSource,(text,count,noun) => {
-          if (text === 'accumulated items') return label(text,'累计项目');
-          if (text === 'Waiting for your approval') return label(text,'等待你批准');
-          if (text === 'Waiting for subagent') return label(text,'正在等待子代理');
-          if (text === 'waiting-timers') return `正在等待 ${count} 个计时器`;
-          if (text === 'waiting-timer') {
-            if (count === 'timer') return '正在等待计时器';
-            const timed = /^([\d.]+)([smhd]) timer$/i.exec(count);
-            return timed ? `正在等待 ${timed[1]} ${({s:'秒',m:'分钟',h:'小时',d:'天'})[timed[2].toLowerCase()]}计时器` : `正在等待 ${count}`;
-          }
-          if (text === 'Working') return fixed(text);
-          const nouns = {'subagents/tasks':'子代理/任务',subagent:'子代理',subagents:'子代理',task:'任务',tasks:'任务'};
-          const subject = own(nouns,noun) ? nouns[noun] : '';
-          return `${count} 个${subject}${text === 'running-count' ? '运行中' : '受阻'}`;
-        },lexicalNames);
+        localized = compileFormatter(callerSource, formatIdleStatusLabel, lexicalNames);
       } catch { /* A changed native Hook remains with its original owner. */ }
       if (localized) install(idleStatusEntry.key,idleStatusEntry.original,function nativeIdleStatus(...args) {
         return Reflect.apply(localized,this,args);
@@ -2932,7 +5376,7 @@
     }
   }
 
-  const headerEntry = nativeFunctions.find(entry => entry.source.includes('!text-clip') && entry.source.includes('pl-2 truncate max-w-[500px]'));
+  const headerEntry = byMarker('!text-clip').find(entry => entry.source.includes('!text-clip') && entry.source.includes('pl-2 truncate max-w-[500px]'));
   const selectorName = headerEntry?.source.match(new RegExp(`(${identifier})=(${identifier})\\(\\1,(${identifier}),${identifier}\\);return`))?.[3];
   const selectorOwner = selectorName && readBinding(selectorName);
   if (typeof selectorOwner?.selector === 'function' && sourceOf(selectorOwner.selector).includes('"Agent Stopped"')) {
@@ -2956,8 +5400,10 @@
       // (file names, commands and summaries) never supplies that property.
       if (props && own(props, 'persistKey') && typeof props.text === 'string' &&
         (props.persistKey === undefined ||
-          (typeof props.persistKey === 'string' && props.persistKey.startsWith('thinking:')))) {
-        const text = thinkingText(props.text);
+          (typeof props.persistKey === 'string' &&
+            (props.persistKey.startsWith('thinking:') || props.persistKey.startsWith('floating-composer-status-'))))) {
+        const isFloatingStatus = typeof props.persistKey === 'string' && props.persistKey.startsWith('floating-composer-status-');
+        const text = isFloatingStatus ? (translateStatusCopy(props.text) || fixed(props.text)) : thinkingText(props.text);
         if (text !== props.text) {
           next = {...props, text};
           // Separate the native transition cache from its prior English value.
@@ -2974,7 +5420,7 @@
       // The prefix is a separate native label. Never inspect or translate
       // content, customTitle, progressMessage, tool arguments or command text.
       if (props && typeof props.prefix === 'string' && own(prefixLabels, props.prefix)) {
-        const prefix = label(props.prefix, prefixLabels[props.prefix]);
+        const prefix = fixed(props.prefix);
         if (prefix !== props.prefix) next = {...props, prefix};
       }
       return prefixOriginal.call(this, next, ...args);
@@ -2987,14 +5433,16 @@
   // object. Discover that same writable owner before installing resource labels.
   for (const entry of [...nativeComponentFunctions]) {
     if (!entry.source.includes('.fileUri') || !entry.source.includes('normalizedUri:') || !entry.source.includes('forwardedRef:')) continue;
+    if (entry.rootWindowKey) discoveredObjKeys.add(entry.rootWindowKey);
     for (const match of entry.source.matchAll(new RegExp(`${identifier}\\.createElement\\((${identifier}),`,'g'))) {
       let child;
       try { child = readBinding(match[1]); } catch { continue; }
-      collectComponent(child,`${entry.displayKey ?? entry.key}.${match[1]}`);
+      collectComponent(child,`${entry.displayKey ?? entry.key}.${match[1]}`,entry.rootWindowKey,entry.discoveredViaFnKey);
     }
   }
-  const fileChipEntry = [...nativeFunctions,...nativeComponentFunctions].find(entry => isFileChip(entry.source));
-  const fileKindEntry = nativeFunctions.find(entry => entry.source.includes('".system_generated"') &&
+  const fileChipEntry = byMarkerWithComponents('"Task Log"').find(entry => isFileChip(entry.source));
+  if (fileChipEntry?.rootWindowKey) discoveredObjKeys.add(fileChipEntry.rootWindowKey);
+  const fileKindEntry = byMarker('.system_generated').find(entry => entry.source.includes('".system_generated"') &&
     entry.source.includes('"tasks"') && /\bkind\s*:\s*8\b/.test(entry.source));
   const conversationResources = {
     'logs/transcript.jsonl':['Transcript','conversation-log:Transcript','对话记录'],
@@ -3087,7 +5535,7 @@
     },'native-file-label',fileChipEntry.owner ?? window);
   }
 
-  const exportDialogEntry = nativeFunctions.find(entry => entry.source.includes('saveFileWithDialog') &&
+  const exportDialogEntry = byMarker('saveFileWithDialog').find(entry => entry.source.includes('saveFileWithDialog') &&
     /\bgetSourceUri\s*:/.test(entry.source) && /\bgetDefaultPath\s*:/.test(entry.source) && /\bdialogTitle\s*:/.test(entry.source));
   const exportDialogServices = new WeakMap();
   const exportDialogHasAllFiles = exportDialogEntry?.source.includes('name:"All Files"') ?? false;
@@ -3114,7 +5562,7 @@
     }
     return Reflect.apply(exportDialogEntry.original,this,[next,...args]);
   },'native-export-dialog');
-  const exportActionsEntry = nativeFunctions.find(entry => entry.source.includes('overflowActions:') &&
+  const exportActionsEntry = byMarker('exportAsPdf').find(entry => entry.source.includes('overflowActions:') &&
     entry.source.includes('"Export Artifact"') && entry.source.includes('exportAsPdf'));
   if (exportActionsEntry) install(exportActionsEntry.key,exportActionsEntry.original,function nativeExportActions(...args) {
     const result = Reflect.apply(exportActionsEntry.original,this,args);
@@ -3126,7 +5574,7 @@
     return localized.some((action,index) => action !== actions[index]) ? {...result,overflowActions:localized} : result;
   },'native-export-actions');
 
-  const uploadNotificationEntry = nativeFunctions.find(entry => entry.source.includes('showNotification({title:') &&
+  const uploadNotificationEntry = byMarker('showNotification({title:').find(entry => entry.source.includes('showNotification({title:') &&
     entry.source.includes('primaryActionLabel:') && entry.source.includes('plainTextFallback:'));
   const uploadNotifications = {
     'upload-to-drive-progress':{title:['Uploading to Google Drive…','正在上传到 Google 云端硬盘…']},
@@ -3168,30 +5616,80 @@
     if (!text.startsWith(prefix) || !text.endsWith(suffix)) return text;
     const remaining = text.slice(prefix.length,suffix ? -suffix.length : undefined);
     const resetPrefix = " Your plan's baseline quota will refresh on ";
-    if (remaining && (!remaining.startsWith(resetPrefix) || !remaining.endsWith('.'))) return text;
+    const fiveHourPrefix = ' Your 5-hour usage limit has been reached. It will refresh on ';
+    const fiveHourExact = ' Your 5-hour usage limit has been reached.';
+    const bareReset = "Your plan's baseline quota will refresh on ";
+    const bareFiveHour = 'Your 5-hour usage limit has been reached. It will refresh on ';
+    const bareFiveHourExact = 'Your 5-hour usage limit has been reached.';
+    let remainingKind = '';
+    if (remaining) {
+      if ((remaining.startsWith(resetPrefix) || remaining.startsWith(bareReset)) && remaining.endsWith('.')) remainingKind = 'baseline';
+      else if ((remaining.startsWith(fiveHourPrefix) || remaining.startsWith(bareFiveHour)) && remaining.endsWith('.')) remainingKind = 'five-hour-time';
+      else if (remaining === fiveHourExact || remaining === bareFiveHourExact) remainingKind = 'five-hour';
+      else return text;
+    }
+    const formatQuotaTime = raw => {
+      const trimmed = raw.trim();
+      if (/^(?:(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun),\s*)?\d{1,2}\s+(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s+\d{4}\s+\d{2}:\d{2}(?::\d{2})?\s+GMT$/i.test(trimmed)) {
+        const parsed = new Date(trimmed);
+        if (!Number.isNaN(parsed.getTime())) {
+          const pad = v => String(v).padStart(2, '0');
+          return `${parsed.getFullYear()} 年 ${parsed.getMonth() + 1} 月 ${parsed.getDate()} 日 ${pad(parsed.getHours())}:${pad(parsed.getMinutes())}`;
+        }
+      }
+      const usDateTime = /^(\d{1,2})\/(\d{1,2})\/(\d{4}),?\s+(\d{1,2}):(\d{2})(?::\d{2})?\s*(AM|PM)?$/i.exec(trimmed);
+      if (usDateTime) {
+        let hour = Number(usDateTime[4]);
+        const period = usDateTime[6]?.toUpperCase();
+        if (period === 'AM') hour = hour === 12 ? 0 : hour;
+        else if (period === 'PM') hour = hour === 12 ? 12 : hour + 12;
+        return `${usDateTime[3]} 年 ${Number(usDateTime[1])} 月 ${Number(usDateTime[2])} 日 ${String(hour).padStart(2, '0')}:${usDateTime[5]}`;
+      }
+      return scheduleDate(trimmed) ?? trimmed;
+    };
     let localized = '';
     if (prefix) {
       const modelLabel = model || label('this model','此模型');
-      localized = (minimum
+      const rawPrefix = minimum
         ? label('You need at least {amount} AI Credits to send messages. To continue using {model} now, purchase more AI Credits.',
-          '发送消息需要至少 {amount} AI 积分。如需立即继续使用 {model}，请购买更多 AI 积分。')
+          '发送消息至少需要 {amount} 点 AI 点数。如需立即继续使用 {model}，请购买更多 AI 点数。')
         : label('You need more AI Credits to send messages. To continue using {model} now, purchase more AI Credits.',
-          '发送消息需要更多 AI 积分。如需立即继续使用 {model}，请购买更多 AI 积分。'))
+          '发送消息需要更多 AI 点数。如需立即继续使用 {model}，请购买更多 AI 点数。');
+      localized = rawPrefix
+        .replace('发送消息需要至少 {amount} AI 积分', '发送消息至少需要 {amount} 点 AI 点数')
+        .replace(/AI 积分/g, 'AI 点数')
         .replace('{amount}',() => String(minimum)).replace('{model}',() => String(modelLabel));
     }
-    if (remaining) localized += label(" Your plan's baseline quota will refresh on {time}.",' 你的套餐基础额度将于 {time} 重置。')
-      .replace('{time}',() => remaining.slice(resetPrefix.length,-1));
-    if (suffix) localized += label(suffix,' 如需立即继续使用此模型，请启用 AI 积分超额使用。');
+    if (remainingKind === 'baseline') {
+      const lead = remaining.startsWith(' ') ? resetPrefix : bareReset;
+      const text = label(" Your plan's baseline quota will refresh on {time}.",'你的套餐基础额度将于 {time} 重置。')
+        .trimStart()
+        .replace('{time}',() => formatQuotaTime(remaining.slice(lead.length,-1)));
+      localized += text;
+    } else if (remainingKind === 'five-hour-time') {
+      const lead = remaining.startsWith(' ') ? fiveHourPrefix : bareFiveHour;
+      localized += label('Your 5-hour usage limit has been reached. It will refresh on {time}.','你已达到 5 小时使用上限，将于 {time} 重置。')
+        .trimStart()
+        .replace('{time}',() => formatQuotaTime(remaining.slice(lead.length,-1)));
+    } else if (remainingKind === 'five-hour') {
+      localized += label('Your 5-hour usage limit has been reached.','你已达到 5 小时使用上限。').trimStart();
+    }
+    if (suffix) {
+      const overage = label(suffix,'如需立即继续使用此模型，请启用 AI 点数超额抵扣。').trimStart()
+        .replace('AI 积分超额使用', 'AI 点数超额抵扣')
+        .replace(/AI 积分/g, 'AI 点数');
+      localized += overage;
+    }
     return localized;
   }
-  const quotaTextEntry = nativeFunctions.find(entry => entry.source.includes('quotaInfo') &&
+  const quotaTextEntry = byMarker('quotaInfo').find(entry => entry.source.includes('quotaInfo') &&
     entry.source.includes('remainingFraction>0') && entry.source.includes('.toUTCString()') && !entry.source.includes('createElement'));
   if (quotaTextEntry) install(quotaTextEntry.key,quotaTextEntry.original,function nativeQuotaText(model,...args) {
     const text = Reflect.apply(quotaTextEntry.original,this,[model,...args]);
     return quotaMessage(text,model?.label,...args);
   },'native-quota-message');
 
-  const quotaErrorEntry = nativeFunctions.find(entry => entry.source.includes('RATE_LIMIT_EXCEEDED') &&
+  const quotaErrorEntry = byMarker('RATE_LIMIT_EXCEEDED').find(entry => entry.source.includes('RATE_LIMIT_EXCEEDED') &&
     entry.source.includes('QUOTA_EXHAUSTED') && entry.source.includes('Too many requests, please try again in a bit!'));
   if (quotaErrorEntry) {
     const React = reactFor(quotaErrorEntry.source);
@@ -3217,7 +5715,9 @@
           value.props.children[0].endsWith(suppliedSuffix)) {
           const [text,...rest] = value.props.children;
           const localized = quotaMessage(text.slice(0,-suppliedSuffix.length));
-          return React.cloneElement(value,{'data-ch-keep':true,children:[localized+suppliedSuffix,...rest.map(quotaElement)]});
+          const translatedSuffix = typeof args[1] === 'string' ? options.translate?.(args[1]) : null;
+          const suffixText = translatedSuffix && translatedSuffix !== args[1] ? translatedSuffix : suppliedSuffix;
+          return React.cloneElement(value,{'data-ch-keep':true,children:[localized+suffixText,...rest.map(quotaElement)]});
         }
         const children = quotaElement(value.props.children);
         return children !== value.props.children ? React.cloneElement(value,{children}) : value;
@@ -3228,14 +5728,14 @@
   }
 
   const osNotificationTitles = {
-    'Requesting your permission in Terminal:':'终端操作需要你的许可：',
-    'Requesting your permission to execute JavaScript:':'执行 JavaScript 需要你的许可：',
-    'Requesting your permission to open URL:':'打开网址需要你的许可：',
-    'Requesting your permission to open site:':'访问网站需要你的许可：',
-    'Requesting your permission to download from:':'从以下地址下载需要你的许可：',
+    'Requesting your permission in Terminal:':'终端操作需要你的授权：',
+    'Requesting your permission to execute JavaScript:':'执行 JavaScript 需要你的授权：',
+    'Requesting your permission to open URL:':'打开网址需要你的授权：',
+    'Requesting your permission to open site:':'访问网站需要你的授权：',
+    'Requesting your permission to download from:':'从以下地址下载需要你的授权：',
     'The agent has questions for you:':'智能体有几个问题需要你回答：',
     'The agent has a question for you:':'智能体有一个问题需要你回答：',
-    'Requesting your permission:':'需要你的许可：',
+    'Requesting your permission:':'需要你的授权：',
     'Confirm sensitive action':'确认敏感操作',
     'Computer app access':'应用访问权限',
     'Action requires your attention':'有操作需要你处理'
@@ -3274,7 +5774,7 @@
       next.body = label(question.key,question.fallback);
     return next;
   }
-  const nativeRequestNoticeEntry = nativeFunctions.find(({source}) =>
+  const nativeRequestNoticeEntry = byMarker('Confirm sensitive action').find(({source}) =>
     ['.stepIndex','workspaceUri:','type:"request_action"','Command: ','Confirm sensitive action'].every(marker => source.includes(marker)));
   if (nativeRequestNoticeEntry) {
     // The modern builder owns the display fields. Its ID can refer to the
@@ -3293,7 +5793,7 @@
       return localizeOSRequest(notification,question);
     },'native-os-request-notice',nativeRequestNoticeEntry.owner ?? window);
   }
-  const approvalInboxEntry = nativeFunctions.find(({source}) =>
+  const approvalInboxEntry = byMarker('waitingSteps[0]').find(({source}) =>
     ['waitingSteps[0]','canInlineApprove:','Sensitive action confirmation','Computer app access','Open to review and confirm']
       .every(marker => source.includes(marker)));
   if (approvalInboxEntry) install(approvalInboxEntry.key,approvalInboxEntry.original,function nativeApprovalInbox(...args) {
@@ -3305,14 +5805,16 @@
   },'native-inbox-approval-notice',approvalInboxEntry.owner ?? window);
 
   let osQuestionSource = null;
-  const notificationMiddlewareEntry = nativeFunctions.find(entry => entry.source.includes('`agent-finished-${') &&
+  const notificationMiddlewareEntry = byMarker('`agent-finished-${').find(entry => entry.source.includes('`agent-finished-${') &&
     entry.source.includes('"Click to respond to the questions."') && entry.source.includes('.stepIndex.toString()+'));
   const waitingNotificationName = notificationMiddlewareEntry?.source.match(new RegExp(
     `\\b(${identifier})\\(${identifier},${identifier},${identifier}=>\\{`))?.[1];
   const normalizeNotificationStepName = notificationMiddlewareEntry?.source.match(new RegExp(
     `${identifier}=(${identifier})\\(${identifier}\\)\\.step`))?.[1];
-  const waitingNotificationEntry = nativeFunctions.find(entry => entry.key === waitingNotificationName &&
-    entry.source.includes('waitingSteps') && entry.source.includes('trajectoryStepId:') && entry.source.includes('hasActiveChildren'));
+  const waitingNotificationEntry = waitingNotificationName && (() => {
+    const entry = findNativeFunction(waitingNotificationName);
+    return entry && entry.source.includes('waitingSteps') && entry.source.includes('trajectoryStepId:') && entry.source.includes('hasActiveChildren') ? entry : null;
+  })();
   let normalizeNotificationStep;
   try { normalizeNotificationStep = normalizeNotificationStepName && readBinding(normalizeNotificationStepName); }
   catch { /* Keep a changed native notification source intact. */ }
@@ -3333,7 +5835,7 @@
   // BFa's middleware has already captured its notification callbacks at app
   // startup. Its two native services share this method boundary, including for
   // existing instances; keep delivery, permissions and sound with each service.
-  for (const entry of allNativeFunctions) {
+  for (const entry of byMarkerAll('getEnableNotificationsForSpecialEvents')) {
     if (!entry.source.includes('getEnableNotificationsForSpecialEvents') ||
       !(entry.source.includes('window.nativeNotifications') || entry.source.includes('showBrowserNotification'))) continue;
     const owner = entry.original.prototype;
@@ -3363,13 +5865,13 @@
   }
 
   const notificationMessages = {
-    'Your AI credits balance is too low to continue.':'你的 AI 积分余额不足，无法继续。',
+    'Your AI credits balance is too low to continue.':'你的 AI 点数余额不足，无法继续。',
     'Your session has expired. Please log back in to continue.':'你的登录已过期，请重新登录后继续。',
     'This error is likely temporary. You can prompt the model to try again after some time.':'这可能是暂时性错误。你可以稍后让模型重试。',
-    'No models are available for your current project or account. Please check your project settings and IAM permissions.':'当前项目或账户没有可用模型。请检查项目设置和 IAM 权限。',
+    'No models are available for your current project or account. Please check your project settings and IAM permissions.':'当前项目或账号没有可用模型。请检查项目设置和 IAM 权限。',
     'Select a model using the model selector in the input box':'请使用输入框中的模型选择器选择模型'
   };
-  const notificationEntry = nativeFunctions.find(entry => ['shouldShowCopiedFeedback','autoDismissMs','footerActions'].every(marker => entry.source.includes(marker)));
+  const notificationEntry = byMarker('shouldShowCopiedFeedback').find(entry => ['shouldShowCopiedFeedback','autoDismissMs','footerActions'].every(marker => entry.source.includes(marker)));
   if (notificationEntry) try {
     const providerName = notificationEntry.source.match(new RegExp(`\\bvar\\s+${identifier}=(${identifier})\\(\\),`))?.[1];
     const provider = providerName && readBinding(providerName);
@@ -3426,7 +5928,7 @@
     'Hook with this name already exists':'已存在同名钩子'
   };
   const sidecarWarningLabels = {
-    'This sidecar runs from a path that is not officially supported. Make sure your code is in a trusted location in google3.':'此辅助任务从官方不支持的路径运行。请确保代码位于 google3 中的可信位置。',
+    'This sidecar runs from a path that is not officially supported. Make sure your code is in a trusted location in google3.':'此辅助任务的运行路径不受官方支持。请确保代码位于 google3 中的可信位置。',
     'See [go/jetski-agent-sidecars#trusted-locations](http://go/jetski-agent-sidecars#trusted-locations).':'请参阅 [go/jetski-agent-sidecars#trusted-locations](http://go/jetski-agent-sidecars#trusted-locations)。',
     'See go/jetski-agent-sidecars#trusted-locations.':'请参阅 go/jetski-agent-sidecars#trusted-locations。'
   };
@@ -3438,8 +5940,7 @@
     entry.invoke = function nativeCallbackCopyDisplay(...args) {
       if (!prepared) {
         prepared = true;
-        const localize = text => hooks.some(hook => hook.owner === owner && hook.key === entry.key && owner[entry.key] === hook.wrapper)
-          ? translate(text) : text;
+        const localize = text => installedWrappers.has(owner[entry.key]) ? translate(text) : text;
         try { localized = prepare(localize); }
         catch { /* Keep a changed native callback intact. */ }
       }
@@ -3447,7 +5948,7 @@
     };
     nativeCallbackCopyEntries.set(entry,kind);
   }
-  for (const entry of nativeFunctions) {
+  for (const entry of byAnyMarker(['addHookToHandler:', 'hooks.json', 'untrusted-sidecar-warning-${'])) {
     const handler = entry.source.includes('addEventHandler:') && entry.source.includes('addHookToHandler:') &&
       entry.source.includes('alert("Command is required")');
     const configuration = entry.source.includes('geminiDir:') && entry.source.includes('hooks.json') &&
@@ -3472,7 +5973,7 @@
   // real file or rule with the same English name. Prepare once, on first use,
   // after the ordinary UI adapters have been installed.
   const nativeDefaultEntries = new Map();
-  for (const entry of nativeFunctions) {
+  for (const entry of byAnyMarker(['return"Scratchpad"', '||"Rule"', '"Side Question"', 'side-question-tool-status'])) {
     const source = entry.source;
     let literal, key, fallback;
     if (source.includes('artifactName:') && source.includes('return"Scratchpad"') && source.split('"Scratchpad"').length === 2) {
@@ -3487,8 +5988,7 @@
     } else continue;
     const original = entry.invoke ?? entry.original, owner = entry.owner ?? window;
     let localized, prepared = false;
-    const localize = text => hooks.some(hook => hook.owner === owner && hook.key === entry.key && owner[entry.key] === hook.wrapper)
-      ? label(key,fallback) : text;
+    const localize = text => installedWrappers.has(owner[entry.key]) ? label(key,fallback) : text;
     entry.invoke = function nativeDefaultName(...args) {
       if (!prepared) {
         prepared = true;
@@ -3540,7 +6040,7 @@
       const slot = node.props['data-testid'],text = node.props.children;
       if (slot === 'side-question-tab-header-prefix') {
         if (text === 'Side Question') return label('side-question:default-title','临时问题');
-        if (text === 'Side Question: ') return label('Side Question:','临时问题：')+' ';
+        if (text === 'Side Question: ') return label('Side Question:','临时问题：');
       }
       return slot === 'side-question-tab-header-title' && text === 'New Side Question'
         ? label(text,'新建临时问题') : null;
@@ -3574,8 +6074,9 @@
       const prefixLabel = originalPrefix === 'Started from' ? label('Started from','源自')
         : originalPrefix === 'Started during' ? label('Started during','发起于') : null;
       if (prefixLabel === null) return node;
-      const sourceLabel = originalSource === 'the main conversation' ? label(originalSource,'主对话')
-        : originalSource === 'the subagent conversation' ? label(originalSource,'子代理对话') : originalSource;
+      const rawSourceLabel = originalSource === 'the main conversation' ? label(originalSource,'主对话')
+        : originalSource === 'the subagent conversation' ? label(originalSource,'子智能体对话') : originalSource;
+      const sourceLabel = rawSourceLabel === '子代理对话' ? '子智能体对话' : rawSourceLabel;
       const originalTitle = `${originalPrefix} ${originalSource}`;
       const title = prefixLabel+sourceLabel;
       const next = {children:[icon,React.cloneElement(prefix,{children:prefixLabel}),
@@ -3584,8 +6085,10 @@
       const aria = node.props['aria-label'];
       if (aria === `${originalTitle}. Show in main conversation`)
         next['aria-label'] = `${title}。${label('Show in main conversation','在主对话中查看')}`;
-      if (aria === `${originalTitle}. Show in subagent conversation`)
-        next['aria-label'] = `${title}。${label('Show in subagent conversation','在子代理对话中查看')}`;
+      if (aria === `${originalTitle}. Show in subagent conversation`) {
+        const showSubagent = label('Show in subagent conversation','在子智能体对话中查看');
+        next['aria-label'] = `${title}。${showSubagent === '在子代理对话中查看' ? '在子智能体对话中查看' : showSubagent}`;
+      }
       return React.cloneElement(node,next);
     }
   });
@@ -3628,10 +6131,14 @@
   }
   // The native formatter still knows whether "Hi there." contains the user's
   // name or the anonymous fallback. Preserve that distinction before rendering.
-  const homeGreetingEntry = nativeFunctions.find(entry => entry.source.includes('"home-greeting"') && entry.source.includes('agy.homeGreeting.next'));
-  const homeGreetingFormatterName = homeGreetingEntry?.source.match(new RegExp(`=(${identifier})\\(${identifier},${identifier}\\);return`))?.[1];
-  const homeGreetingFormatter = nativeFunctions.find(entry => entry.key === homeGreetingFormatterName &&
-    entry.source.includes('.trim().split(') && entry.source.includes('.named(') && entry.source.includes('.unnamed'));
+  const homeGreetingEntry = byMarker('"home-greeting"').find(entry => entry.source.includes('"home-greeting"') && entry.source.includes('agy.homeGreeting.next'));
+  const homeGreetingFormatterName = homeGreetingEntry?.source.match(new RegExp(`=(${identifier})\\([^;)]+,${identifier}\\);return`))?.[1];
+  const homeGreetingFormatter = homeGreetingFormatterName && (() => {
+    const entry = findNativeFunction(homeGreetingFormatterName);
+    return entry && entry.source.includes('.trim().split(') &&
+      ((entry.source.includes('.named(') && entry.source.includes('.unnamed')) ||
+        (entry.source.includes('Welcome back, ') && entry.source.includes('what should we build today?'))) ? entry : null;
+  })();
   if (homeGreetingFormatter) {
     const original = homeGreetingFormatter.original;
     install(homeGreetingFormatter.key,original,function nativeHomeGreeting(...args) {
@@ -3646,13 +6153,23 @@
       return React.cloneElement(node,{children:display ?? node.props.children,'data-ch-keep':true});
     }
   });
-  ui('sidecar-empty-state', ['emptyMessagePlural','sidecars-view','Runs show up here.'], [
+  ui('sidecar-empty-state', ['sidecars-view','Runs show up here.'], [
     seq(['No ',['automations','scheduled tasks'],' match “',C,'”.'],c =>
       ['未找到与“',c[3],'”匹配的',c[1] === 'automations' ? '自动化任务' : '定时任务','。']),
     seq(['No ',C,' yet'],(children,node) => node.type === 'p' && children[1] === 'automations'
       ? label('No automations yet','暂无自动化任务')
       : node.type === 'p' && children[1] === 'scheduled tasks' ? label('No scheduled tasks yet','暂无定时任务') : children)
-  ],{elementProperties:['emptyState']});
+  ],{
+    elementProperties:['emptyState'],
+    text(node) {
+      const text = node.props.children;
+      if (typeof text !== 'string') return null;
+      if (node.type === 'p' && text === 'No automations yet') return label(text,'暂无自动化任务');
+      if (node.type === 'p' && text === 'No scheduled tasks yet') return label(text,'暂无定时任务');
+      const match = /^No (automations|scheduled tasks) match “([\s\S]+)”\.$/.exec(text);
+      return match ? `未找到与“${match[2]}”匹配的${match[1] === 'automations' ? '自动化任务' : '定时任务'}。` : null;
+    }
+  });
   // Untitled is the editor's placeholder, never the stored automation name.
   ui('sidecar-name-placeholder', ['new-sidecar-name','Untitled'], [], {
     element(node,props,React) {
@@ -3665,14 +6182,14 @@
       const text = node.props.children;
       if (node.type !== 'span' || typeof text !== 'string') return null;
       const names = list => list.split(', ').map(name => options.translate?.(name) ?? name).join('、');
-      if (text.startsWith('Conflict: also assigned to ')) return `快捷键冲突：也用于 ${names(text.slice('Conflict: also assigned to '.length))}`;
+      if (text.startsWith('Conflict: also assigned to ')) return `快捷键冲突：已分配给 ${names(text.slice('Conflict: also assigned to '.length))}`;
       if (!text.startsWith('Conflicts with "')) return null;
       return text.replace(/Conflicts with "([^"]+)"(?: \((press Enter to replace|managed by application menu)\))?/g,
         (_,list,detail) => `与“${names(list)}”冲突${detail ? (detail === 'press Enter to replace' ? '（按 Enter 替换）' : '（由应用菜单管理）') : ''}`)
         .replace(/; (?=与“)/g,'；');
     }
   });
-  ui('shortcut-mouse-gestures', ['shortcut-row-${','gestures:','segments:','ariaLabel:`Shortcut'], [], {
+  ui('shortcut-mouse-gestures', ['shortcut-row-${','gestures:','segments:','ariaLabel:'], [], {
     element(node,props,React) {
       const segments = node.props.segments;
       if (!Array.isArray(segments)) return node;
@@ -3701,13 +6218,13 @@
     ariaLabels:{'Workspace URI to switch to':'要切换到的工作区 URI'}
   });
   ui('battle-opt-out-feedback', ['Reason for opting out',"Don't show this for 2 days"], [], {
-    ariaLabels:{'Reason for opting out':'退出原因'}
+    ariaLabels:{'Reason for opting out':'不参与原因'}
   });
   ui('github-policy-rule', ['availableActions:','Remove policy'], [], {
-    ariaLabels:{'Remove policy':'移除规则'}
+    ariaLabels:{'Remove policy':'移除策略'}
   });
   ui('github-workflow-policy-rule', ['workflowsValue:','Workflow files','Workflow refs'], [], {
-    ariaLabels:{'Workflow files':'工作流文件','Workflow refs':'工作流引用','Remove policy':'移除规则'}
+    ariaLabels:{'Workflow files':'工作流文件','Workflow refs':'工作流引用','Remove policy':'移除策略'}
   });
   ui('github-repository-policy', ['Delete repository policy','+ Add workflow run policy'], [], {
     ariaLabels:{'Delete repository policy':'删除仓库策略'}
@@ -3730,15 +6247,72 @@
     ariaLabels:{'Available dictation languages':'可用的听写语言'}
   });
   ui('orchestrator-model-selection', ['Orchestrator model selection','Default uses server-managed routing'], [], {
-    ariaLabels:{'Orchestrator model selection':'选择编排模型'}
+    ariaLabels:{'Orchestrator model selection':'选择编排器模型'}
   });
+  function localizeRelativeOrDate(raw) {
+    if (typeof raw !== 'string') return raw;
+    const trimmed = raw.trim();
+    const lower = trimmed.toLowerCase();
+    if (lower === 'just now' || lower === 'now') return '刚刚';
+    if (lower === 'today') return '今天';
+    if (lower === 'yesterday') return '昨天';
+    if (lower === 'tomorrow') return '明天';
+    const singleAgo = /^(?:a|an)\s+(second|minute|hour|day|week|month|year)\s+ago$/i.exec(trimmed);
+    if (singleAgo) return `1 ${({second:'秒',minute:'分钟',hour:'小时',day:'天',week:'周',month:'个月',year:'年'})[singleAgo[1].toLowerCase()]}前`;
+    const monthYearAgo = /^(\d+)\s*(mo|months?|y|yrs?|years?)\s+ago$/i.exec(trimmed);
+    if (monthYearAgo) return `${monthYearAgo[1]} ${/^m/i.test(monthYearAgo[2]) ? '个月' : '年'}前`;
+    const relAgo = /^((?:\d+\s*(?:weeks?|days?|hours?|minutes?|seconds?|w|d|h|m|s)(?:,?\s+(?:and\s+)?|\s+)?)+)\s+ago$/i.exec(trimmed);
+    if (relAgo) {
+      const units = {w:'周',week:'周',weeks:'周',d:'天',day:'天',days:'天',h:'小时',hour:'小时',hours:'小时',m:'分钟',minute:'分钟',minutes:'分钟',s:'秒',second:'秒',seconds:'秒'};
+      const body = relAgo[1].trim()
+        .replace(/\b(\d+)\s*(weeks?|days?|hours?|minutes?|seconds?|w|d|h|m|s)\b/gi, (_,n,u) => `${n} ${units[u.toLowerCase()]}`)
+        .replace(/,\s*and\s+|,\s*|\s+and\s+/gi, ' ');
+      return `${body}前`;
+    }
+    const dayTime = /^(today|yesterday|tomorrow)(?:,?\s+(?:at\s+)?)(\d{1,2}:\d{2}(?:\s*[AP]M)?)$/i.exec(trimmed);
+    if (dayTime) return `${({today:'今天',yesterday:'昨天',tomorrow:'明天'})[dayTime[1].toLowerCase()]} ${scheduleClock(dayTime[2])}`;
+    const months = ['January','February','March','April','May','June','July','August','September','October','November','December'];
+    const enDate = /^([A-Z][a-z]+)\s+(\d{1,2})(?:,\s*(\d{4}))?(?:\s+(?:at\s+)?(\d{1,2}:\d{2}(?:\s*[AP]M)?))?$/.exec(trimmed);
+    if (enDate) {
+      const month = months.findIndex(name => name === enDate[1] || name.slice(0,3) === enDate[1]);
+      if (month !== -1) return `${enDate[3] ? `${enDate[3]} 年 ` : ''}${month+1} 月 ${enDate[2]} 日${enDate[4] ? ` ${scheduleClock(enDate[4])}` : ''}`;
+    }
+    const translated = options.translate?.(trimmed);
+    return translated && translated !== trimmed ? translated : trimmed;
+  }
+  function localizeActionPhrase(raw) {
+    if (typeof raw !== 'string') return raw;
+    const trimmed = raw.trim();
+    const translated = options.translate?.(trimmed);
+    if (translated && translated !== trimmed) return translated;
+    const accessMatch = /^access to ([\s\S]+)$/i.exec(trimmed);
+    if (accessMatch) return `访问 ${accessMatch[1]}`;
+    const gerunds = [
+      ['deleting ', '删除 '], ['sending ', '发送 '], ['running ', '运行 '],
+      ['reading ', '读取 '], ['writing ', '写入 '], ['opening ', '打开 '],
+      ['downloading from ', '从以下位置下载：'], ['downloading ', '下载 '],
+      ['uploading ', '上传 '], ['executing ', '执行 '], ['accessing ', '访问 '],
+      ['modifying ', '修改 '], ['editing ', '编辑 '], ['removing ', '移除 '],
+      ['creating ', '创建 '], ['purchasing ', '购买 '], ['sharing ', '分享 '],
+      ['signing in to ', '登录 '], ['signing in ', '登录 '],
+      ['read ', '读取 '], ['write ', '写入 '], ['access ', '访问 '],
+      ['send ', '发送 '], ['list ', '列出 '], ['manage ', '管理 '],
+      ['create ', '创建 '], ['delete ', '删除 '], ['run ', '运行 '],
+      ['search ', '搜索 '], ['update ', '更新 '], ['view ', '查看 '],
+    ];
+    const lower = trimmed.toLowerCase();
+    for (const [en, zh] of gerunds) {
+      if (lower.startsWith(en)) return zh + trimmed.slice(en.length);
+    }
+    return trimmed;
+  }
   const computerAppPolicyLabels = {Ask:'询问',Always:'始终允许',Never:'禁止'};
   ui('computer-app-permission-row', ['computer-app-policy-select-','Permission for '], [
     seq([C,' · ',C],(c,node) => {
       if (node.props.className !== 'block truncate' || typeof c[2] !== 'string') return c;
       if (c[2] === 'Never used') return [c[0],' · ',label(c[2],'从未使用')];
       const lastUsed = /^Last used (.+)$/.exec(c[2]);
-      return lastUsed ? [c[0],' · ',`上次使用 ${lastUsed[1]}`] : c;
+      return lastUsed ? [c[0],' · ',`上次使用：${localizeRelativeOrDate(lastUsed[1])}`] : c;
     })
   ],{
     elementProperties:['label','description','rightElement'],
@@ -3759,7 +6333,7 @@
   ui('browser-step-list', ["Browser steps","browser-subagent-step"], [], {ariaLabels:{"Browser steps":"浏览器操作步骤"}});
   ui('response-actions', ["Response actions","hideDiffViews:"], [], {ariaLabels:{"Response actions":"回复操作"}});
   ui('stop-transcription', ["Stop transcription","Transcribing audio"], [], {ariaLabels:{"Stop transcription":"停止转写"}});
-  ui('step-plan-chip', ['"step-plan-chip"',' steps','Hide','Show'], [], {
+  ui('step-plan-chip', ['"step-plan-chip"',' steps'], [], {
     element(node,props,React) {
       if (node.props['data-testid'] !== 'step-plan-chip') return node;
       const children = node.props.children;
@@ -3772,8 +6346,11 @@
         .replace(/^(\d+) skipped$/, '已跳过 $1 步')).join(' · ');
       const action = node.props['aria-expanded'] ? 'Hide' : 'Show';
       const next = {children:[children[0],React.cloneElement(counts,{children:text})]};
-      if (node.props['aria-label'] === `${source}. ${action} plan`)
+      const aria = node.props['aria-label'];
+      if (aria === `${source}. ${action} plan`)
         next['aria-label'] = (text ? text+'。' : '') + (action === 'Show' ? '显示计划' : '收起计划');
+      else if (typeof aria === 'string' && source && text !== source && aria.startsWith(source))
+        next['aria-label'] = text + aria.slice(source.length);
       return React.cloneElement(node,next);
     }
   });
@@ -3851,7 +6428,7 @@
     seq(['In System Settings, click ',C,', choose',' ',C,', then turn it on.'],
       c => ['在“系统设置”中点击 ',c[1],'，选择 ',c[4],' 并开启权限。']),
     seq([' ','Already on? Select ',C,', click ',C,', then',' ',C],
-      c => [' 如果已经开启，请选中 ',c[2],'，点击 ',c[4],'，然后',c[7] === 'drag it back in from the small window.' ? '从小窗口将它重新拖入列表。' : c[7]]),
+      c => ['如果已经开启，请选中 ',c[2],'，点击 ',c[4],'，然后',c[7] === 'drag it back in from the small window.' ? '从小窗口将它重新拖入列表。' : c[7]]),
     seq(['click ',C,' and add it again.'],c => ['点击 ',c[1],' 重新添加。'])
   ],{
     text(node) {
@@ -3890,7 +6467,8 @@
             'computer-app-policy:verification-retry','{host} 无法验证此应用。“允许”按钮暂不可用，请重试或拒绝。']
           : [`Couldn’t verify this app with ${host}. Allow stays disabled — deny this request.`,
             'computer-app-policy:verification-deny','{host} 无法验证此应用。“允许”按钮暂不可用，请拒绝此请求。'];
-      return children === source ? label(key,copy).replace('{host}',() => hostAppName || label('computer-app-policy:host','主机')) : null;
+      const hostFallback = label('computer-app-policy:host','宿主应用');
+      return children === source ? label(key,copy).replace('{host}',() => hostAppName || (hostFallback === '主机' ? '宿主应用' : hostFallback)) : null;
     },
     result(node,props,React) {
       return node?.type === 'div' ? React.cloneElement(node,{'data-ch-keep':true}) : node;
@@ -3917,8 +6495,8 @@
     const host = typeof text === 'string' && /^Already saved in ([\s\S]+)$/.exec(text)?.[1];
     return host ? label('computer-app-policy:saved-in','已在 {host} 中保存').replace('{host}',() => host) : text;
   }
-  const computerPolicyChoices = nativeFunctions.find(({source}) =>
-    ['canAlways','(still asks before deleting or sending)','Never allow ','onChoose:'].every(marker => source.includes(marker)));
+  const computerPolicyChoices = byMarker('Always allow ').find(({source}) =>
+    ['canAlways','Always allow ','Never allow ','onChoose:'].every(marker => source.includes(marker)));
   if (computerPolicyChoices) install(computerPolicyChoices.key,computerPolicyChoices.original,function nativeComputerPolicyChoices(props,...args) {
     const choices = Reflect.apply(computerPolicyChoices.original,this,[props,...args]);
     const app = props.consent?.name || props.appKey || '';
@@ -3926,6 +6504,8 @@
       let text = choice.label;
       if (choice.id === 'computer-app-policy-always' && choice.label === `Always allow ${app} (still asks before deleting or sending)`)
         text = label('computer-app-policy:always-option','始终允许“{app}”（删除或发送前仍会询问）').replace('{app}',() => app);
+      else if (choice.id === 'computer-app-policy-always' && choice.label === `Always allow ${app}`)
+        text = label('computer-app-policy:always-app','始终允许“{app}”').replace('{app}',() => app);
       if (choice.id === 'computer-app-policy-never' && choice.label === `Never allow ${app}`)
         text = label('computer-app-policy:never-option','禁止操作“{app}”').replace('{app}',() => app);
       const reason = computerPolicyReason(choice.disabledReason);
@@ -3939,7 +6519,7 @@
     'This app is blocked for computer use.':'此应用禁止通过电脑操作功能访问。',
     "Couldn't save this choice. Choose an option below instead.":'无法保存此选择。请选择下方的选项。'
   };
-  const computerPolicyErrorEntry = nativeFunctions.find(({source}) =>
+  const computerPolicyErrorEntry = byMarker('This app is blocked for computer use.').find(({source}) =>
     ['too_soon','cannot_always','This app is blocked for computer use.'].every(marker => source.includes(marker)));
   if (computerPolicyErrorEntry) install(computerPolicyErrorEntry.key,computerPolicyErrorEntry.original,function nativeComputerPolicyError(reason,hostName,...args) {
     const text = Reflect.apply(computerPolicyErrorEntry.original,this,[reason,hostName,...args]);
@@ -3974,29 +6554,67 @@
     'computer-confirmation-take-over':['Take over myself','由我接管'],
     'computer-confirmation-deny':['Deny & Stop','拒绝并停止']
   };
+  const computerConfirmationButtonsV2 = {
+    'computer-confirmation-approve':{Allow:'允许',Approve:'批准'},
+    'computer-confirmation-deny':{Deny:'拒绝','Deny & Stop':'拒绝并停止'},
+    'computer-confirmation-take-over':{'I’ll enter it':'由我输入',Dismiss:'关闭','Take over myself':'由我接管'}
+  };
   const computerConfirmationMessages = {
     'Loading what the agent wants to do…':'正在加载智能体请求的操作…',
+    'Verifying action…':'正在验证操作…',
+    'Action allowed.':'已允许操作。',
+    'Action denied.':'已拒绝操作。',
+    'Action dismissed.':'已忽略此操作。',
     'This request is no longer available.':'此请求已失效。',
+    'This action can’t be allowed.':'无法允许此操作。',
+    'Target preview unavailable. This action can’t be allowed.':'无法预览目标，无法允许此操作。',
+    'Open the desktop app to review and allow this action.':'请打开桌面应用查看并允许此操作。',
+    'Enter credentials directly in the app, then reply in chat.':'请直接在应用中输入凭据，然后在对话中回复。',
     'Approve isn’t available: type this yourself.':'此操作无法批准，请自行输入。',
     'Approve isn’t available for this action.':'此操作无法批准。',
     'Approve isn’t available: there is no screenshot of the target.':'缺少操作目标的截图，无法批准。'
   };
-  ui('computer-sensitive-confirmation', ['computer-confirmation-card','Agent\'s description (not verified)','confirmParkedOp'], [
+  ui('computer-sensitive-confirmation', ['computer-confirmation-card','confirmParkedOp'], [
     seq(['Confirm before the agent continues',C],c => [label(c[0],'确认后，智能体才能继续'),c[1]]),
     seq(["You're in control — the agent has stopped. Finish in",' ',C,', then message the agent if you want it to continue.'],c =>
       ['智能体已停止，由你接管。请在 ',c[2] === 'the app' ? '应用' : c[2],' 中完成操作。如需让智能体继续，请向它发送消息。']),
     seq([C,' ','Open ',C,' to approve or take over.'],c => {
       const action = typeof c[0] === 'string' && /^Allow ([\s\S]+)\?$/.exec(c[0]);
       if (!action && c[0] !== 'A sensitive action is waiting.') return c;
-      const prompt = action ? `允许${action[1]}？` : label(c[0],'有一项敏感操作待确认。');
+      let prompt;
+      if (action) {
+        const localized = localizeActionPhrase(action[1]);
+        prompt = localized !== action[1] ? `允许${localized}？` : `是否允许执行“${action[1]}”？`;
+      } else {
+        prompt = label(c[0],'有一项敏感操作待确认。');
+      }
       return [prompt,'请打开 ',c[3] === 'the app' ? '应用' : c[3] ?? '应用',' 批准或接管。'];
     })
   ],{
+    element(node,props,React) {
+      if (typeof node.type !== 'string' && node.props.label === 'Confirmation' && node.props.labelIcon === 'computer')
+        return React.cloneElement(node,{label:label('Confirmation','确认')});
+      return node;
+    },
     text(node) {
       const {children:text,'data-testid':id,className} = node.props;
       const button = computerConfirmationButtons[id];
       if (button && text === button[0]) return label(text,button[1]);
-      if (node.type !== 'div' || typeof text !== 'string') return null;
+      const buttonV2 = computerConfirmationButtonsV2[id];
+      if (buttonV2 && typeof text === 'string' && own(buttonV2,text)) return label(text,buttonV2[text]);
+      if (typeof text !== 'string') return null;
+      if (id === 'computer-confirmation-agent' && text.startsWith('Agent note: '))
+        return `智能体备注：${text.slice('Agent note: '.length)}`;
+      if (node.type === 'span' && own(computerConfirmationMessages,text))
+        return label(text,computerConfirmationMessages[text]);
+      if (node.type === 'p') {
+        if (own(computerConfirmationMessages,text)) return label(text,computerConfirmationMessages[text]);
+        const openDesktop = /^Open ([\s\S]+) to review and allow this action\.$/.exec(text);
+        if (openDesktop) return `请打开 ${openDesktop[1]} 查看并允许此操作。`;
+        const creds = /^Enter credentials directly in ([\s\S]+), then reply in chat\.$/.exec(text);
+        if (creds) return `请直接在 ${creds[1] === 'the app' ? '应用' : creds[1]} 中输入凭据，然后在对话中回复。`;
+      }
+      if (node.type !== 'div') return null;
       if (className === 'font-medium' && text === "Agent's description (not verified)")
         return label(text,'智能体提供的说明（未经验证）');
       if (id || className) return null;
@@ -4008,16 +6626,26 @@
     }
   });
   const computerReceiptFields = {
-    Action:'操作',App:'应用',Window:'窗口',Element:'界面元素','Text to type':'要输入的文字','Text to send':'要发送的文字',To:'收件人',Site:'网站'
+    Action:'操作',App:'应用',Target:'目标',Window:'窗口',Element:'界面元素',
+    Message:'消息',Text:'文本','Text to type':'要输入的文字','Text to send':'要发送的文字',To:'收件人',Site:'网站'
   };
   const computerReceiptActions = {Delete:'删除',Send:'发送',Purchase:'购买',Share:'分享','Sign in':'登录','Sensitive action':'敏感操作'};
-  ui('computer-sensitive-receipt',['computer-confirmation-crop','hostAppName:','Text to send'],[],{
+  ui('computer-sensitive-receipt',['computer-confirmation-crop'],[],{
     element(node,props,React) {
       const {label:field,value,children,alt,'data-testid':id} = node.props;
       if (id === 'computer-confirmation-crop' && typeof alt === 'string') {
-        const {element,appName} = props.receipt;
+        const element = props.receipt?.element ?? {};
+        const appName = props.receipt?.appName || props.appLabel || '';
         const target = [element.role,element.label ? `“${element.label}”` : ''].filter(Boolean).join(' ');
         return React.cloneElement(node,{alt:`${appName || '应用'}中${target || '操作目标'}的截图`});
+      }
+      if (node.type === 'dt' && typeof children === 'string' && own(computerReceiptFields,children))
+        return React.cloneElement(node,{children:label(`computer-confirmation:${children}`,computerReceiptFields[children])});
+      if (node.type === 'p' && typeof children === 'string') {
+        if (own(computerConfirmationMessages,children))
+          return React.cloneElement(node,{children:label(children,computerConfirmationMessages[children])});
+        const creds = /^Enter credentials directly in ([\s\S]+), then reply in chat\.$/.exec(children);
+        if (creds) return React.cloneElement(node,{children:`请直接在 ${creds[1] === 'the app' ? '应用' : creds[1]} 中输入凭据，然后在对话中回复。`});
       }
       if (typeof node.type !== 'string' && own(computerReceiptFields,field)) {
         const action = field === 'Action' && typeof value === 'string' && /^([^·]+) · ([\s\S]*)$/.exec(value);
@@ -4054,7 +6682,7 @@
     seq(['A ',C,' with ID ',C,' already exists.'],c => ['ID 为 ',c[3],' 的',c[1] === 'scheduled task' ? '定时任务' : '自动化任务','已存在。']),
     seq(['ID: ',C],c => ['ID：',c[1]])
   ]);
-  const automationSourceList = (names,readOnly) => names.replace(/, | and /g,'、')+(readOnly ? '（只读）' : '');
+  const automationSourceList = (names,readOnly) => names.replace(/, and |, | and /g,'、')+(readOnly ? '（只读）' : '');
   ui('automation-instructions-sources', ['automation-instructions-reads','Reads ','read-only'], [], {
     element(node,props,React) {
       if (node.props['data-testid'] !== 'automation-instructions-reads') return node;
@@ -4066,7 +6694,7 @@
   function automationRunSentence(schedule,project,model,conversation,React) {
     const projectLink = React.isValidElement(project) && project.props.children?.[3];
     const preserveName = link => React.cloneElement(link,{children:React.createElement('span',{'data-ch-keep':true},link.props.children)});
-    return [schedule,'在本机',projectLink && ['的 ',preserveName(projectLink),' 中'],
+    return [schedule,' 在本机',projectLink && ['（',preserveName(projectLink),'）'],
       model && ['使用 ',preserveName(model),' '],'运行',
       conversation && ['，',React.cloneElement(conversation,{
         label:label('Change conversation','更改对话模式'),children:label('Same conversation','继续同一对话')
@@ -4135,9 +6763,18 @@
     text(node) {
       const text = node.props.children;
       if (node.props['data-testid'] !== 'new-sidecar-summary' || typeof text !== 'string') return null;
-      return text.replace(/^Step (\d+) of (\d+)$/,'第 $1 步，共 $2 步')
-        .replace(/^When /,'触发条件：')
-        .replace(/ · (This computer|Remote)$/,(_,place) => ` · ${label(place,place === 'Remote' ? '远程' : '本机')}`);
+      const stepMatch = /^Step (\d+) of (\d+)$/.exec(text);
+      if (stepMatch) return `第 ${stepMatch[1]} 步，共 ${stepMatch[2]} 步`;
+      const placeMatch = /^(.*) · (This computer|Remote)$/.exec(text);
+      const body = placeMatch ? placeMatch[1] : text;
+      const placeSuffix = placeMatch ? ` · ${label(placeMatch[2],placeMatch[2] === 'Remote' ? '远程' : '本机')}` : '';
+      let displayBody = options.translate?.(body) ?? body;
+      if (displayBody === body && body.startsWith('When ')) {
+        const inner = body.slice('When '.length);
+        const translatedInner = options.translate?.(inner) ?? scheduleSummary(inner);
+        displayBody = translatedInner !== inner ? `触发条件：${translatedInner}` : `触发条件：${inner}`;
+      }
+      return displayBody + placeSuffix;
     }
   });
   // Schedule display labels also feed the editor's shared selector.
@@ -4145,10 +6782,12 @@
   const scheduleWeekdayChinese = ['星期日','星期一','星期二','星期三','星期四','星期五','星期六'];
   const scheduleWeekdayShort = ['日','一','二','三','四','五','六'];
   function scheduleClock(text) {
-    const match = /^(\d{1,2}(?::\d{2})?) (AM|PM)$/.exec(text);
+    const match = /^(\d{1,2})(?::(\d{2}))? (AM|PM)$/.exec(text);
     if (!match) return text;
-    const [,clock,period] = match;
-    return `${label('schedule-time:'+period,period === 'AM' ? '上午' : '下午')} ${clock}${clock.includes(':') ? '' : ':00'}`;
+    const hour12 = Number(match[1]), minute = match[2] ?? '00', period = match[3];
+    if (hour12 < 1 || hour12 > 12) return text;
+    const hour24 = period === 'AM' ? (hour12 === 12 ? 0 : hour12) : (hour12 === 12 ? 12 : hour12 + 12);
+    return `${String(hour24).padStart(2,'0')}:${minute}`;
   }
   function scheduleWeekday(text) {
     const day = scheduleWeekdayNames.findIndex(name => [name,`${name}s`,name.slice(0,3)].includes(text));
@@ -4161,13 +6800,16 @@
       case 'weekdays': return '工作日';
       case 'weekends': return '周末';
       default: {
-        const days = text.split(/, | and /).map(scheduleWeekday);
+        const days = text.split(/, and |, | and /).map(scheduleWeekday);
         return days.every(Boolean) ? days.join('、') : null;
       }
     }
   }
   function scheduleSummary(text) {
-    if (text === 'Custom schedule') return label(text,'自定义排程');
+    if (text === 'Custom schedule') {
+      const translated = label(text,'自定义计划');
+      return translated === '自定义排程' ? '自定义计划' : translated;
+    }
     const interval = /^(Every \d+ (?:minutes|hours)|Every hour(?: at :\d{2}|, \d{1,2} [AP]M to \d{1,2} [AP]M)?)(?:,? on (.+))?$/.exec(text);
     if (interval) {
       const [,frequency,restrictedDays] = interval;
@@ -4175,15 +6817,15 @@
       if (days === null) return text;
       const display = frequency
         .replace(/^Every (\d+) (minutes|hours)$/,(_,count,unit) => `每 ${count} ${unit === 'minutes' ? '分钟' : '小时'}`)
-        .replace(/^Every hour(?: at :(\d{2}))?$/,(_,minute) => minute ? `每小时第 ${minute} 分钟` : label('Every hour','每小时'))
-        .replace(/^Every hour, (.+) to (.+)$/,(_,start,end) => `${scheduleClock(start)} 至${scheduleClock(end)}每小时`);
+        .replace(/^Every hour(?: at :(\d{2}))?$/,(_,minute) => minute ? (minute === '00' ? '每小时整点' : `每小时第 ${Number(minute)} 分钟`) : label('Every hour','每小时'))
+        .replace(/^Every hour, (.+) to (.+)$/,(_,start,end) => `${scheduleClock(start)} 至 ${scheduleClock(end)} 每小时一次`);
       return days ? `${days}，${display}` : display;
     }
-    const at = /^(.+) at (\d{1,2}:\d{2} [AP]M(?:, \d{1,2}:\d{2} [AP]M)*(?: and \d{1,2}:\d{2} [AP]M)?)$/.exec(text);
+    const at = /^(.+) at (\d{1,2}:\d{2} [AP]M(?:, \d{1,2}:\d{2} [AP]M)*(?:,? and \d{1,2}:\d{2} [AP]M)?)$/.exec(text);
     if (!at) return text;
     const dayOfMonth = /^Monthly on the (\d+)(?:st|nd|rd|th)$/.exec(at[1]);
     const days = dayOfMonth ? `每月 ${dayOfMonth[1]} 日` : scheduleDays(at[1]);
-    return days ? `${days} ${at[2].split(/, | and /).map(scheduleClock).join('、')}` : text;
+    return days ? `${days} ${at[2].split(/, and |, | and /).map(scheduleClock).join('、')}` : text;
   }
   const scheduleMonths = ['January','February','March','April','May','June','July','August','September','October','November','December'];
   function scheduleDate(text) {
@@ -4216,13 +6858,13 @@
     return unavailable ? `${unavailable[1]} 已不可用。选择其他模型前，任务将无法运行。` : text;
   }
   // The original formatters keep cron parsing, dates and time zones native.
-  for (const [kind,markers,display] of [
-    ['schedule-summary',['"Custom schedule"','`Every ${','`Monthly on the ${'],scheduleSummary],
-    ['schedule-next-run',['`Next run ${',' around ${','"tomorrow"'],scheduleNextRun],
-    ['schedule-run-date',['`Today ${','`Tomorrow ${','`Yesterday ${','withTime:'],scheduleRunDate],
-    ['schedule-model-warning',[' is no longer available. Runs use ',' Runs will fail until you pick another model.'],scheduleModelWarning]
+  for (const [kind,markers,display,primary] of [
+    ['schedule-summary',['"Custom schedule"','`Every ${','`Monthly on the ${'],scheduleSummary,'"Custom schedule"'],
+    ['schedule-next-run',['`Next run ${',' around ${','"tomorrow"'],scheduleNextRun,'`Next run ${'],
+    ['schedule-run-date',['`Today ${','`Tomorrow ${','`Yesterday ${','withTime:'],scheduleRunDate,'`Tomorrow ${'],
+    ['schedule-model-warning',[' is no longer available. Runs use ',' Runs will fail until you pick another model.'],scheduleModelWarning,' is no longer available. Runs use ']
   ]) {
-    const entry = nativeFunctions.find(entry => markers.every(marker => entry.source.includes(marker)));
+    const entry = byMarker(primary).find(entry => markers.every(marker => entry.source.includes(marker)));
     if (entry) install(entry.key,entry.original,function nativeScheduleDisplay(...args) {
       return display(Reflect.apply(entry.original,this,args));
     },kind);
@@ -4268,11 +6910,19 @@
   }
   ui('automation-schedule-editor',['"automation-schedule-editor"','testId:"schedule-repeat"','"schedule-custom"'],[],{
     text(node) {
-      const copy = {at:['automation-schedule:at','时间'],on:['automation-schedule:on','在'],
-        'Repeat every':['Repeat every','重复间隔'],'on the':['automation-schedule:on-the','于每月']};
+      const copy = {
+        at:['automation-schedule:at','时间：','时间'],
+        on:['automation-schedule:on','于','在'],
+        'Repeat every':['Repeat every','重复间隔',null],
+        'on the':['automation-schedule:on-the','的第','于每月']
+      };
       const text = node.props.children;
-      return node.type === 'span' && node.props.className === 'text-muted-foreground select-none' && own(copy,text)
-        ? label(...copy[text]) : null;
+      if (node.type === 'span' && node.props.className === 'text-muted-foreground select-none' && own(copy,text)) {
+        const [key, fallback, stale] = copy[text];
+        const translated = label(key, fallback);
+        return stale && translated === stale ? fallback : translated;
+      }
+      return null;
     },
     element(node,props,React) {
       if (typeof node.type === 'string') return node;
@@ -4302,7 +6952,7 @@
     }
   });
 
-  const quotaWindowEntry = nativeFunctions.find(({source}) =>
+  const quotaWindowEntry = byAnyMarker(['.window.trim().toLowerCase()', '"Daily limit"']).find(({source}) =>
     (source.includes('.window.trim().toLowerCase()') && /`\$\{[^}]+\} limit`/.test(source)) ||
     (['.window)', '.kind==="timed"', '"Daily limit"', '"Weekly limit"', '.displayName'].every(marker => source.includes(marker)) &&
       /`\$\{\w+\.amount\}\$\{\w+\.unit\} limit`/.test(source)));
@@ -4365,6 +7015,7 @@
   const modelDisplayClass = 'min-w-0 overflow-hidden text-ellipsis whitespace-nowrap';
   const modelTriggerEntry = nativeComponentFunctions.find(entry => entry.source.includes('model-selector-trigger') &&
     entry.source.includes('effortLabel:') && entry.source.includes(modelDisplayClass));
+  if (modelTriggerEntry?.rootWindowKey) discoveredObjKeys.add(modelTriggerEntry.rootWindowKey);
   if (modelTriggerEntry) {
     const modelName = modelTriggerEntry.source.match(new RegExp(`\\bselectedModel:\\s*(${identifier})`))?.[1];
     const configName = modelTriggerEntry.source.match(new RegExp(`\\bbestOfNConfig:\\s*(${identifier})`))?.[1];
@@ -4440,7 +7091,13 @@
       if (node.type === 'span' && text === option.tagTitle)
         return React.cloneElement(node,{children:label(text,'来自设置')});
       if (node.type !== 'div' || typeof text !== 'string' || text !== option.tagDescription?.trim()) return node;
-      const display = options.translate?.(text) ?? (text.endsWith(' setting') ? `“${text.slice(0,-' setting'.length)}”的设置` : null);
+      const display = options.translate?.(text) ?? (text.endsWith(' setting')
+        ? (() => {
+            const scope = text.slice(0,-' setting'.length);
+            const localizedScope = options.translate?.(scope) ?? label(scope, scope);
+            return `“${localizedScope}”的设置`;
+          })()
+        : null);
       return display ? preserveDisplayText(node,display,React) : node;
     }
   });
@@ -4460,7 +7117,7 @@
     elementProperties:['rightElement']
   });
   ui('orchestrator-mode-control',['orchestrator-mode','Orchestrator model selection'],[],{
-    ariaLabels:{'Orchestrator model selection':'选择编排器模型模式'},
+    ariaLabels:{'Orchestrator model selection':'选择编排器模型'},
     elementProperties:['rightElement']
   });
   ui('model-effort-context',['model-selector-effort-option','model-selector-context-window-submenu'],[],{
@@ -4501,11 +7158,11 @@
     'Read resource: ':'已读取资源：','List resources: ':'列出资源：','No resources available':'暂无可用资源',
     'Show fewer resources':'收起资源','Show all resources':'显示全部资源','Unnamed resource':'未命名资源',
     'Some non-image binary content was truncated.':'部分非图片二进制内容已截断。','No content available for this resource':'此资源暂无内容',
-    'Files to edit:':'待编辑文件：','Inspected commit':'已检查提交','Generic Tool':'通用工具','Notebook':'笔记本','Unknown Notebook':'未知笔记本','Binary file':'二进制文件',
+    'Files to edit:':'待编辑文件：','Inspected commit':'已检查提交','Generic Tool':'通用工具','Notebook':'Notebook','Unknown Notebook':'未知 Notebook','Binary file':'二进制文件',
     'Page title: ':'页面标题：','Section header: ':'分区标题：',
     'A chunk is a section of the page. Long pages are chunked so that only the sections that are relevant to your query are read.':'内容块是页面的一部分。较长的页面会被分块，以便只读取与你的查询相关的部分。',
     'Long pages like this one will be broken down into outlines and read as needed. Read more at our':'较长的页面会整理成大纲并按需读取。详情请参阅我们的',
-    'Page was short enough to be read as a single document.':'此页面较短，已作为一个文档完整读取。',
+    'Page was short enough to be read as a single document.':'此页面较短，已整页完整读取。',
     'Knowledge Generation':'知识生成','Generation Steps (':'生成步骤（','(skipped)':'（已跳过）',
     'Open in side pane':'在侧边栏中打开','Execute JavaScript Policy':'JavaScript 执行策略',
     'Open in Sponge':'在 Sponge 中打开','Failed target: ':'失败的目标：','No build files are updated.':'没有更新构建文件。',
@@ -4583,7 +7240,7 @@
     if (typeof node.props.prefixOverride === 'string' && own(stepLabels,node.props.prefixOverride))
       return React.cloneElement(node,{prefixOverride:stepLabel(node.props.prefixOverride)});
     if (node.type === 'span' && node.props.className === 'text-muted-foreground' && node.props.children === 'for')
-      return React.cloneElement(node,{children:'目标：'});
+      return React.cloneElement(node,{children:'查询：'});
     return node;
   }});
   uiStep('codeAction',[],{element:fixedStatusContent});
@@ -4605,8 +7262,10 @@
     if (!isStatusTitle(node) || typeof node.props.content !== 'string') return node;
     const match = /^(Rejected sending|Sent|Suggested sending|Error sending|Sending) (termination request|input) to command$/.exec(node.props.content);
     if (!match) return node;
-    const state = {'Rejected sending':'已拒绝向命令发送','Sent':'已向命令发送','Suggested sending':'建议向命令发送','Error sending':'向命令发送时出错：','Sending':'正在向命令发送'}[match[1]];
-    return React.cloneElement(node,{content:state+(match[2] === 'input' ? '输入' : '终止请求')});
+    const noun = match[2] === 'input' ? '输入' : '终止请求';
+    if (match[1] === 'Error sending') return React.cloneElement(node,{content:`向命令发送${noun}时出错`});
+    const state = {'Rejected sending':'已拒绝向命令发送','Sent':'已向命令发送','Suggested sending':'建议向命令发送','Sending':'正在向命令发送'}[match[1]];
+    return React.cloneElement(node,{content:state+noun});
   }});
   uiStep('gitCommit',[
     seq(['Inspected commit',' ',C],c => [stepLabel(c[0]),' ',c[2]])
@@ -4721,7 +7380,7 @@
     return null;
   }});
   uiStep('readUrlContent',[
-    seq(['Long pages like this one will be broken down into outlines and read as needed. Read more at our',' ',C,'.'],c => [stepLabel(c[0]),' ',c[2],'。'])
+    seq(['Long pages like this one will be broken down into outlines and read as needed. Read more at our',' ',C,'.'],c => [stepLabel(c[0]),c[2],'。'])
   ],{attributes:{'View Page':'查看页面'},text(node) {
     if (node.type === 'p' && node.props.className === 'mt-2 text-secondary-foreground' && node.props.children === 'Page was short enough to be read as a single document.') return stepLabel(node.props.children);
     if (node.type === 'a' && node.props.className === 'underline' && node.props.children === 'docs') return label('docs','文档');
@@ -4733,7 +7392,7 @@
       ['网页搜索优先显示来自 ',c[1],' 的结果。模型判断这样能获得更合适的结果。如需调整，你可以让智能体不按域名筛选。'])
   ],{text(node,props) {
     if (node.type !== 'span') return null;
-    if (node.props.className === 'text-secondary-foreground mx-1' && node.props.children === 'for') return '查询';
+    if (node.props.className === 'text-secondary-foreground mx-1' && node.props.children === 'for') return '：';
     if (!props.step?.domain && node.props.className === 'text-secondary-foreground' && ['images','web'].includes(node.props.children))
       return node.props.children === 'images' ? label('images','图片') : label('web','网页');
     return null;
@@ -4833,18 +7492,27 @@
   // The browser message resolver uses the same role normalizer for display
   // that the native agent lookup uses for comparison. Localize its display call
   // only, so a supplied role literally named "Browser Use" stays distinguishable.
-  const browserRoleName = nativeFunctions.find(entry => entry.source.includes('.toLowerCase()!=="browser"') &&
+  const browserRoleName = byMarker('.toLowerCase()!=="browser"').find(entry => entry.source.includes('.toLowerCase()!=="browser"') &&
     entry.source.includes(':"Browser Use"'));
-  const browserMessageRole = nativeFunctions.find(entry => entry.source.includes('resolvedRole:') &&
-    entry.source.includes('.hadBrowserSuffix') && entry.source.includes('.vetoed'));
+  const computerRoleName = byMarker('.toLowerCase()!=="computer"').find(entry => entry.source.includes('.toLowerCase()!=="computer"') &&
+    entry.source.includes(':"Computer Use"'));
+  const typedRoleName = browserRoleName && computerRoleName && byMarker('==="computer"').find(entry =>
+    entry.source.includes('==="computer"') && entry.source.includes(`${computerRoleName.key}(`) && entry.source.includes(`${browserRoleName.key}(`));
+  const browserMessageRole = byMarker('resolvedRole:').find(entry => entry.source.includes('resolvedRole:') &&
+    entry.source.includes('.vetoed') && (entry.source.includes('.hadBrowserSuffix') || entry.source.includes('==="computer"')));
   if (browserRoleName && browserMessageRole) {
-    const call = new RegExp(`(?<![\\w$])${browserRoleName.key.replace(/\$/g,'\\$')}\\(`,'g');
+    const targetName = typedRoleName && browserMessageRole.source.includes(`${typedRoleName.key}(`) ? typedRoleName.key : browserRoleName.key;
+    const call = new RegExp(`(?<![\\w$])${targetName.replace(/\$/g,'\\$')}\\(`,'g');
     const source = browserMessageRole.source.replace(call,'__chStatusLabel(');
     if (source !== browserMessageRole.source) {
       let localized;
       try {
-        const displayName = localizeLiterals(browserRoleName,['Browser Use'],[],text => label(text,'浏览器操作'));
-        localized = compileFormatter(source,displayName);
+        const displayBrowser = localizeLiterals(browserRoleName,['Browser Use'],[],text => label(text,'浏览器操作'));
+        const displayComputer = computerRoleName ? localizeLiterals(computerRoleName,['Computer Use'],[],text => label(text,'电脑操作')) : null;
+        const displayRole = targetName === typedRoleName?.key && displayComputer
+          ? (kind,role) => kind === 'computer' ? displayComputer(role) : displayBrowser(role)
+          : displayBrowser;
+        localized = compileFormatter(source,displayRole);
       } catch { /* Keep the native resolver when its display expression changes. */ }
       if (localized) install(browserMessageRole.key,browserMessageRole.original,localized,'browser-message-role');
     }
@@ -4914,7 +7582,9 @@
     const content = step.message.slice(header[0].length);
     const prefix = /^Subagent ([0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}) has gone idle\. This was the subagent's most recent response:/.exec(content);
     if (!prefix || !step.renderInfo?.contentBlocks?.some(item => item.block?.case === 'markdown' && item.block.value === content)) return null;
-    const translated = label('subagent-idle-notice:prefix','子代理 {id} 已进入空闲状态。以下是它最近一次的回复：')
+    const rawTranslated = label('subagent-idle-notice:prefix','子智能体 {id} 已进入空闲状态。以下是它最近一次的回复：');
+    const translated = (rawTranslated === '子代理 {id} 已进入空闲状态。以下是它最近一次的回复：'
+      ? '子智能体 {id} 已进入空闲状态。以下是它最近一次的回复：' : rawTranslated)
       .replace('{id}',() => prefix[1])+content.slice(prefix[0].length);
     return {content,translated};
   }
@@ -4942,9 +7612,14 @@
       if (!row) return line;
       const [,name,role,details,state,age,count,unit,path] = row;
       let result = name+(own(roles,role) ? swarmCopy(role,roles[role]) : role)+details+swarmMemberState(state);
-      if (age) result += '，'+(age === 'just now' ? swarmCopy('seen just now','刚刚在线') :
-        swarmCopy('last seen {count}{unit} ago','最后在线于 {count}{unit}前',{count,
-          unit:swarmCopy(...{min:['minutes','分钟'],h:['hours','小时'],days:['days','天']}[unit])}));
+      if (age) {
+        if (age === 'just now') result += '，'+swarmCopy('seen just now','刚刚在线');
+        else {
+          const unitText = swarmCopy(...{min:['minutes','分钟'],h:['hours','小时'],days:['days','天']}[unit]);
+          const seen = swarmCopy('last seen {count}{unit} ago','{count} {unit}前在线',{count,unit:unitText});
+          result += '，'+(seen === `最后在线于 ${count}${unitText}前` ? `${count} ${unitText}前在线` : seen);
+        }
+      }
       return path ? result+swarmCopy('tool-status-path','，位置 {path}',{path}) : result;
     }).join('\n');
     const [,count,waiting,stopped,channels,board] = footer;
@@ -4968,11 +7643,15 @@
     const actor = /^(You|\S+) (?:now sees?|no longer sees?) /.exec(text)?.[1];
     if (!actor) return text;
     const self = actor === 'You', name = self ? label('You','你') : actor;
+    const spacedName = self ? name : name+' ';
     const see = self ? 'see' : 'sees';
     if (title.prefix === 'Subscribed to' && text === actor+' now '+see+' '+channel+"'s posts from here on, but not earlier ones: "+read+' reads its history.')
-      return swarmCopy('tool-channel-subscribed','{name}将收到 {channel} 的新留言，可用 {read} 查看此前的留言。',{name,channel,read});
-    if (title.prefix === 'Unsubscribed from' && text === actor+' no longer '+see+' '+channel+"'s posts, except those that name "+(self ? 'you' : 'it')+'.')
-      return swarmCopy('tool-channel-unsubscribed','{name}仅会收到 {channel} 中点名提及自己的留言。',{name,channel});
+      return swarmCopy('tool-channel-subscribed','{name}将收到 {channel} 的新留言，可用 {read} 查看此前的留言。',{name:spacedName,channel,read});
+    if (title.prefix === 'Unsubscribed from' && text === actor+' no longer '+see+' '+channel+"'s posts, except those that name "+(self ? 'you' : 'it')+'.') {
+      const translated = swarmCopy('tool-channel-unsubscribed','{name}不再接收 {channel} 的普通留言，仅接收点名提及的留言。',{name:spacedName,channel});
+      return translated === `${spacedName}仅会收到 ${channel} 中点名提及自己的留言。`
+        ? `${spacedName}不再接收 ${channel} 的普通留言，仅接收点名提及的留言。` : translated;
+    }
     return text;
   }
   function swarmCardMarkdown(title,text) {
@@ -4983,7 +7662,8 @@
       const header = channels ? '| channel | topic | created by | members |' : '| member | state | parked on | last post |';
       if (!text.startsWith(header+'\n|---|---|---|---|\n')) return text;
       const rows = text.split('\n');
-      rows[0] = swarmCopy(header,channels ? '| 频道 | 主题 | 创建者 | 成员数 |' : '| 成员 | 状态 | 等待条件 | 最后留言 |');
+      const localizedHeader = swarmCopy(header,channels ? '| 频道 | 主题 | 创建者 | 成员 |' : '| 成员 | 状态 | 等待条件 | 最后留言 |');
+      rows[0] = channels && localizedHeader === '| 频道 | 主题 | 创建者 | 成员数 |' ? '| 频道 | 主题 | 创建者 | 成员 |' : localizedHeader;
       return rows.map((line,index) => {
         if (index < 2) return line;
         if (channels) {
@@ -5043,6 +7723,74 @@
         label('swarm-ui:model-switch-assignment','如果任务尚未完成，请从上次停下的地方继续。如果已经完成，请调用 swarm_wait。'));
     return {content,translated};
   }
+  const forkNoticeParagraphs = {
+    "Artifacts were copied into this conversation's artifact directory:": '交付物已复制到当前对话的交付物目录：',
+    "Artifacts were copied into this conversation's artifact directory, but no snapshot of the branch point was available, so they are the source conversation's current ones and may be out of sync:": '交付物已复制到当前对话的交付物目录，但分支点处没有可用快照，因此复制的是源对话当前的交付物，可能与上方历史记录不同步：',
+    "Artifacts could not be copied, so this conversation's artifact directory starts out empty:": '无法复制交付物，因此当前对话的交付物目录为空：',
+    "Artifacts were not copied, so this conversation's artifact directory starts out empty:": '未复制交付物，因此当前对话的交付物目录为空：',
+    "No workspace snapshot was taken at that step, so the fork's workspace starts from the source's current state.": '该步骤未记录工作区快照，因此分支的工作区从源对话的当前状态开始。',
+    "This workspace can't be rewound to a past snapshot, so the fork's workspace starts from the source's current state.": '此工作区无法回退到历史快照，因此分支的工作区从源对话的当前状态开始。',
+    "No workspace snapshot was taken at that step, so the fork's workspace starts from a later one and may include edits made after it.": '该步骤未记录工作区快照，因此分支的工作区从较晚的快照开始，可能包含该步骤之后的修改。',
+    "The snapshot at that step is of another workspace (such as a worktree), which can't be restored into this fork, so the fork's workspace starts from the source's current state.": '该步骤的快照属于另一个工作区（例如工作树），无法恢复到此分支中，因此分支的工作区从源对话的当前状态开始。',
+    "A new git worktree starts from the repository's current commit, not from that step, so it has neither that step's files nor the source's uncommitted changes.": '新的 Git 工作树从仓库的当前提交开始，而非该步骤的状态，因此不包含该步骤的文件或源对话未提交的更改。',
+    "A new git worktree starts from the source's current files, including its uncommitted changes, not from that step, so it may include edits made after it.": '新的 Git 工作树从源对话当前的文件（含未提交的更改）开始，而非该步骤的状态，因此可能包含该步骤之后的修改。',
+    "The source's uncommitted changes couldn't be copied into the fork's workspace, so it starts from the current commit without them. They are still in the source's workspace.": '无法将源对话未提交的更改复制到分支的工作区中，因此工作区从当前提交开始且不含这些更改。它们仍保留在源对话的工作区中。',
+    "The source conversation's subagents were not branched with it; they remain there.": '源对话的子智能体未随分支复制，仍保留在源对话中。',
+    'Subagents started in the side question were not carried over and were discarded with it.': '在临时问题中启动的子智能体未带入当前对话，已随临时问题一并丢弃。',
+    "The source conversation's background tasks were not branched with it; they keep running there.": '源对话的后台任务未随分支复制，仍在源对话中继续运行。',
+    'Background tasks started in the side question were not carried over and were discarded with it.': '在临时问题中启动的后台任务未带入当前对话，已随临时问题一并丢弃。',
+  };
+  function localizeForkNoticeMarkdown(text) {
+    if (typeof text !== 'string') return null;
+    const paragraphs = text.split('\n\n');
+    const first = /^Branched from conversation `([^`\r\n]+)`\.$/.exec(paragraphs[0]);
+    if (!first) return null;
+    const fill = (key,fallback,values) =>
+      label('fork-notice:'+key,fallback).replace(/\{(\w+)\}/g,(slot,name) => own(values,name) ? values[name] : slot);
+    const translated = paragraphs.map((paragraph,index) => {
+      if (index === 0) {
+        const branched = fill('branched-from','派生自对话 `{id}`。',{id:first[1]});
+        return branched === `从对话 \`${first[1]}\` 分支而来。` ? `派生自对话 \`${first[1]}\`。` : branched;
+      }
+      if (own(forkNoticeParagraphs,paragraph)) return label('fork-notice:'+paragraph,forkNoticeParagraphs[paragraph]);
+      const artifactsSkipped = /^The source's artifact directory held more than (\d+) MiB or (\d+) files, so it stays in the source conversation at `([^`\r\n]+)`; deleting the source conversation deletes it\.$/.exec(paragraph);
+      if (artifactsSkipped) {
+        return fill('artifacts-skipped','源对话的交付物目录超过 {mib} MiB 或 {files} 个文件，因此保留在源对话的 `{path}` 中；删除源对话会一并删除它。',
+          {mib:artifactsSkipped[1],files:artifactsSkipped[2],path:artifactsSkipped[3]});
+      }
+      const scratchCap = /^scratch\/ was not copied because the artifact directory held more than (\d+) MiB or (\d+) files\. Its files stay in the source conversation at `([^`\r\n]+)`; deleting the source conversation deletes them\.$/.exec(paragraph);
+      if (scratchCap) {
+        return fill('scratch-skipped-cap','由于交付物目录超过 {mib} MiB 或 {files} 个文件，未复制 scratch/。其中的文件保留在源对话的 `{path}` 中；删除源对话会一并删除它们。',
+          {mib:scratchCap[1],files:scratchCap[2],path:scratchCap[3]});
+      }
+      const scratchSubagent = /^scratch\/ was not copied because this is a subagent fork\. Its files stay in the source conversation at `([^`\r\n]+)`; deleting the source conversation deletes them\.$/.exec(paragraph);
+      if (scratchSubagent) {
+        return fill('scratch-skipped-subagent','由于这是子智能体分支，未复制 scratch/。其中的文件保留在源对话的 `{path}` 中；删除源对话会一并删除它们。',
+          {path:scratchSubagent[1]});
+      }
+      return paragraph;
+    }).join('\n\n');
+    return translated === text ? null : translated;
+  }
+  function forkNotice(step) {
+    const info = step?.renderInfo;
+    if (step?.eventType !== 'fork_notice' || !info || info.title !== 'Conversation Forked' ||
+      info.titlePrefix || info.titleParts?.length) return null;
+    let nextInfo = info;
+    if (info.contentBlocks?.length) {
+      const blocks = info.contentBlocks.map(item => {
+        if (item.block?.case !== 'markdown') return item;
+        const translated = localizeForkNoticeMarkdown(item.block.value);
+        return translated ? {...item,block:{...item.block,value:translated}} : item;
+      });
+      if (blocks.some((item,index) => item !== info.contentBlocks[index])) nextInfo = {...info,contentBlocks:blocks};
+    } else if (typeof info.markdown === 'string') {
+      const translated = localizeForkNoticeMarkdown(info.markdown);
+      if (translated) nextInfo = {...info,markdown:translated};
+    }
+    const forkHeading = label('Conversation Forked','已派生对话');
+    return {title:forkHeading === '对话已分支' ? '已派生对话' : forkHeading,renderInfo:nextInfo};
+  }
   ui('system-message-title', ['auto_proceed_uri','renderInfo','fallbackMarkdown'], [], {
     elementProperties:['trigger'],
     element(node,props,React) {
@@ -5054,6 +7802,10 @@
       const hasTitle = parts.length ? !parts.every(part => part.part?.case === 'text') || Boolean(parts.map(part => part.part.value).join(' ')) : Boolean(info?.title);
       if (!step || step.metadata?.auto_proceed_uri) return node;
       const bodySlot = typeof node.type !== 'string' && node.props.renderInfo === info && node.props.fallbackMarkdown === step.message;
+      const forkTitle = !parts.length && !info?.titlePrefix && info?.title === 'Conversation Forked' && node.props.content === info.title;
+      const fork = (bodySlot || forkTitle) && forkNotice(step);
+      if (fork && bodySlot && fork.renderInfo !== info) return React.cloneElement(node,{renderInfo:fork.renderInfo});
+      if (fork && forkTitle) return React.cloneElement(node,{content:fork.title});
       const resumed = (bodySlot || typeof node.props.content === 'string') && resumedSwarmNotice(step);
       if (resumed && bodySlot) return React.cloneElement(node,{renderInfo:{...info,contentBlocks:info.contentBlocks.map(item =>
         ({...item,block:{...item.block,value:resumed.translated}}))}});
@@ -5193,7 +7945,7 @@
     labels:{'No browser pages open':'没有打开的浏览器页面'}
   });
   ui('browser-recording-status', ['Rendering playback','Playback available'], [], {
-    labels:{'Rendering playback':'正在渲染回放','Error rendering playback':'播放画面渲染出错','Playback available':'回放已就绪'},
+    labels:{'Rendering playback':'正在渲染回放','Error rendering playback':'回放渲染出错','Playback available':'回放已就绪'},
     text(node) {
       return node.props.className === 'ml-auto px-2 py-1 text-xs bg-primary text-primary-foreground hover:bg-secondary' &&
         node.props.children === 'View' ? label('browser-result:View','查看') : null;
@@ -5268,8 +8020,8 @@
   });
   const notificationActions = {
     'Copy debug info':'复制调试信息','Copied!':'已复制！','Complete verification':'完成验证',
-    'Log back in':'重新登录','Purchase Credits':'购买积分','See Plans':'查看套餐',
-    'Select another model':'选择其他模型','Enable Overages':'启用超额使用',
+    'Log back in':'重新登录','Purchase Credits':'购买点数','See Plans':'查看套餐',
+    'Select another model':'选择其他模型','Enable Overages':'启用超额抵扣',
     Retry:'重试','Try again':'重试',Upgrade:'升级','Select Model':'选择模型'
   };
   const genericErrorMessage = 'You can prompt the model to try again or start a new conversation if the error persists.';
@@ -5283,7 +8035,7 @@
         React.cloneElement(link,{children:label('troubleshooting guide','故障排查指南')}),label('for more help.','，获取更多帮助。')];
     }),
     seq(['Please verify your account to continue using',' ',['Jetski','Antigravity'],'.',C],c =>
-      [label(c[0],'请验证你的账户，以继续使用'),' ',c[2],'。',c[4]])
+      [label(c[0],'请验证你的账号，以继续使用'),' ',c[2],'。',c[4]])
   ], {
     elementProperties:['footerActions'],
     text(node) {
@@ -5330,7 +8082,7 @@
         !React.isValidElement(details) || !Array.isArray(details.props.children)) return node;
       const title = details.props.children[0];
       if (!React.isValidElement(title) || title.type !== 'span' || title.props.children !== 'Account') return node;
-      const localized = React.cloneElement(title,{children:label('Account','账户')});
+      const localized = React.cloneElement(title,{children:label('Account','账号')});
       const nextDetails = React.cloneElement(details,{children:[localized,...details.props.children.slice(1)]});
       return React.cloneElement(node,{children:[avatar,nextDetails,...node.props.children.slice(2)]});
     }
@@ -5392,9 +8144,9 @@
   function nativeErrorText(text, props) {
     const staticErrors = {
       'Invalid tool call':'无效的工具调用','Error editing file':'编辑文件时出错','Error viewing file':'查看文件时出错',
-      'Error editing notebook':'编辑笔记本时出错','Error reading notebook':'读取笔记本时出错',
-      'Error while editing':'编辑时出错','Error while viewing':'查看时出错','Error while editing notebook':'编辑笔记本时出错',
-      'Error while reading notebook':'读取笔记本时出错','Error while searching':'搜索时出错',
+      'Error editing notebook':'编辑 Notebook 时出错','Error reading notebook':'读取 Notebook 时出错',
+      'Error while editing':'编辑时出错','Error while viewing':'查看时出错','Error while editing notebook':'编辑 Notebook 时出错',
+      'Error while reading notebook':'读取 Notebook 时出错','Error while searching':'搜索时出错',
       'Error while searching filesystem':'搜索文件系统时出错','Error while running command':'运行命令时出错',
       'Error while semantic searching':'语义搜索时出错','Error while analyzing directory':'分析目录时出错',
       'Error while searching the web':'搜索网页时出错','Error while running MCP tool':'运行 MCP 工具时出错',
@@ -5403,8 +8155,13 @@
     const summary = props?.metadata?.toolSummary;
     const dynamic = props?.step?.case === 'generic' || (typeof summary === 'string' && summary.length > 0 && summary.length < 30);
     if (!dynamic && own(staticErrors,text)) return label(text,staticErrors[text]);
-    for (const prefix of ['Error while running: ','Error while running ','Error while '])
-      if (text.startsWith(prefix)) return (prefix === 'Error while ' ? '执行时出错：' : '运行时出错：')+text.slice(prefix.length);
+    for (const prefix of ['Error while running: ','Error while running ','Error while ']) {
+      if (!text.startsWith(prefix)) continue;
+      const rest = text.slice(prefix.length);
+      if (prefix !== 'Error while ') return '运行时出错：'+rest;
+      const localizedRest = localizeActionPhrase(rest);
+      return localizedRest !== rest ? `${localizedRest}时出错` : '执行时出错：'+rest;
+    }
     return options.translate?.(text) ?? text;
   }
   ui('markdown-carousel-controls', ['CustomMarkdown:','carousel','Previous','Next'], [], {
@@ -5473,13 +8230,19 @@
       const native = permissionActions[action] ?? ['access to this resource','访问此资源'];
       if (typeof text !== 'string' || !text.startsWith(prefix) || !text.endsWith('?') ||
         (!supplied && text !== `${prefix}${native[0]}?`)) return text;
-      const detail = supplied ? text.slice(prefix.length,-1) : label(`permission-action:${action in permissionActions ? action : 'resource'}`,native[1]);
+      let detail = supplied ? text.slice(prefix.length,-1) : label(`permission-action:${action in permissionActions ? action : 'resource'}`,native[1]);
+      if (supplied) {
+        const localizedDetail = localizeActionPhrase(detail);
+        detail = localizedDetail !== detail ? localizedDetail : (/^[A-Za-z0-9_./~-]/.test(detail) ? ` ${detail}` : detail);
+      }
       return label(saveRule ? 'permission-question:save-rule' : 'permission-question:allow',
         saveRule ? '保存规则，始终允许{action}？' : '允许{action}？').replace('{action}',() => detail);
     }
     if (kind === 'option') {
       if (text === 'Yes, allow' || text === 'Yes, allow this time')
         return label(`permission-choice:${text === 'Yes, allow' ? 'allow' : 'allow-once'}`,text === 'Yes, allow' ? '是，允许' : '是，仅允许这一次');
+      if (text === 'Yes, allow for this task') return label(text,'是，此任务中允许');
+      if (text === 'Yes, allow for this conversation') return label(text,'是，此对话中允许');
       const saveRule = ['ask_permission','ask_custom_permission'].includes(context.toolName);
       const pattern = spec.suggestedPersistPattern;
       const plain = saveRule ? 'Yes, save rule' : 'Yes, and always allow';
@@ -5531,8 +8294,10 @@
     }
     return text;
   }
-  const permissionQuestionEntry = nativeFunctions.find(entry => entry.source.includes('`Save rule to always allow ${') &&
-    entry.source.includes('`Allow ${') && entry.source.includes('verbatim') && !entry.source.includes('createElement'));
+  const permissionQuestionEntry = byMarker('Save rule to always allow ').find(entry =>
+    (entry.source.includes('`Save rule to always allow ${') || entry.source.includes('"Save rule to always allow "+')) &&
+    (entry.source.includes('`Allow ${') || entry.source.includes('"Allow "+')) &&
+    entry.source.includes('verbatim') && !entry.source.includes('createElement'));
   if (permissionQuestionEntry) install(permissionQuestionEntry.key,permissionQuestionEntry.original,function nativePermissionQuestion(action,saveRule,description,display,...rest) {
     const text = Reflect.apply(permissionQuestionEntry.original,this,[action,saveRule,description,display,...rest]);
     return permissionDisplay('question',text,{action,saveRule,description,verbatim:display?.verbatim});
@@ -5569,10 +8334,102 @@
       return React.cloneElement(node,next);
     }
   });
+  const localizeInlinePermissionLabel = (value, props, React) => {
+    if (typeof value === 'string') {
+      if (value === 'Deny') return label(value, '拒绝');
+      return permissionDisplay('option', value, { permissionSpec: props.permissionSpec, toolName: props.toolName });
+    }
+    const items = value?.props?.children;
+    if (!Array.isArray(items) || items.length === 0) return value;
+    const flat = items.map(part => {
+      if (typeof part === 'string') return { kind: 'text', text: part };
+      const inner = part?.props?.children;
+      if (typeof inner === 'string') return { kind: part.type === 'strong' ? 'strong' : 'text', text: inner, node: part };
+      return null;
+    });
+    if (flat.some(part => !part)) return value;
+    const strongIdx = flat.findIndex(part => part.kind === 'strong');
+    const full = flat.map(part => part.text).join('');
+    if (strongIdx < 0) {
+      const translated = permissionDisplay('option', full, { permissionSpec: props.permissionSpec, toolName: props.toolName });
+      return translated !== full ? translated : value;
+    }
+    const targetNode = flat[strongIdx].node;
+    const targetText = flat[strongIdx].text;
+    const before = flat.slice(0, strongIdx).map(p => p.text).join('');
+    const after = flat.slice(strongIdx + 1).map(p => p.text).join('');
+    const templates = [
+      ['Yes, allow downloads from ', ' for this run', '是，本次运行允许从 ', ' 下载'],
+      ['Yes, allow downloads from ', ' in this conversation', '是，本次对话允许从 ', ' 下载'],
+      ['Yes, always allow downloads from ', '', '是，始终允许从 ', ' 下载'],
+      ['Yes, allow ', ' in this conversation', '是，本次对话允许 ', ''],
+      ['Yes, always allow ', '', '是，始终允许 ', ''],
+      ["Yes, save rule for '", "' in this conversation", '是，保存“', '”规则（仅此对话）'],
+      ["Yes, save rule for '", "' globally", '是，保存“', '”规则（全局）'],
+      ["Yes, and always allow '", "' in this conversation", '是，并始终允许“', '”（仅此对话）'],
+      ["Yes, and always allow '", "'", '是，并始终允许“', '”（全局）'],
+    ];
+    for (const [pre, suf, zhPre, zhSuf] of templates) {
+      if (before === pre && after === suf) {
+        return React.createElement(React.Fragment, null, zhPre, targetNode, zhSuf);
+      }
+    }
+    const fallback = permissionDisplay('option', full, { permissionSpec: props.permissionSpec, toolName: props.toolName });
+    if (fallback !== full && targetText && fallback.includes(targetText)) {
+      const idx = fallback.indexOf(targetText);
+      return React.createElement(React.Fragment, null, fallback.slice(0, idx), targetNode, fallback.slice(idx + targetText.length));
+    }
+    return value;
+  };
+  ui('inline-permission-card-240', ['inline-permission-card', 'inline-permission-scope-', 'inline-permission-deny'], [], {
+    text(node) {
+      if (node.type === 'span' && node.props.children === 'Confirm the command is safe to run outside of the sandbox with full network and disk access.') {
+        return label(node.props.children, '确认此命令可以安全地在沙箱外运行，并拥有完整的网络和磁盘访问权限。');
+      }
+      return null;
+    },
+    element(node, props, React) {
+      if (!node || typeof node !== 'object') return node;
+      const p = node.props;
+      if (!p) return node;
+      if (p.labelTestId === 'inline-permission-badge' && p.label === 'Permission') {
+        return React.cloneElement(node, { label: label('Permission', '权限请求') });
+      }
+      if (p['data-testid'] === 'permission-trigger-command' && Array.isArray(p.children) && p.children[0] === 'Command: ') {
+        return React.cloneElement(node, null, label('Command:', '命令：'), ...p.children.slice(1));
+      }
+      if (p.testId === 'inline-permission-unsandboxed-warning' && p.children === 'Confirm the command is safe to run outside of the sandbox with full network and disk access.') {
+        return React.cloneElement(node, null, label(p.children, '确认此命令可以安全地在沙箱外运行，并拥有完整的网络和磁盘访问权限。'));
+      }
+      if (p.testId === 'permission-download-details' && Array.isArray(p.rows)) {
+        const labels = { File: '文件', From: '来源', 'Redirected from': '重定向来源', Type: '类型', 'Save to': '保存位置' };
+        let changed = false;
+        const rows = p.rows.map(row => {
+          if (row && typeof row.label === 'string' && own(labels, row.label)) {
+            changed = true;
+            return { ...row, label: label(row.label, labels[row.label]) };
+          }
+          return row;
+        });
+        return changed ? React.cloneElement(node, { rows }) : node;
+      }
+      if (typeof p.testId === 'string' && (p.testId.startsWith('inline-permission-scope-') || p.testId === 'inline-permission-deny') && p.label !== undefined) {
+        const nextLabel = localizeInlinePermissionLabel(p.label, props, React);
+        return nextLabel !== p.label ? React.cloneElement(node, { label: nextLabel }) : node;
+      }
+      if (typeof p.content === 'string' && typeof p.id === 'string' && p.id.includes('-scope-')) {
+        const translated = permissionDisplay('disabled-option', p.content, { permissionSpec: props.permissionSpec, toolName: props.toolName });
+        return translated !== p.content ? React.cloneElement(node, { content: translated }) : node;
+      }
+      return node;
+    }
+  });
   ui('plugin-grant-copy', ['plugin-grant-card',' can now ','Manage permissions'], [
-    seq([C,' can now ',C],(c,node) => node.type === 'span' && node.props.className === 'text-sm text-foreground'
-      ? label('plugin-grant:can-now','“{plugin}”现在可以执行以下操作：{action}')
-        .replace(/\{(plugin|action)\}/g,(_,key) => key === 'plugin' ? c[0] : c[2]) : c),
+    seq([C,' can now ',C],(c,node) => {
+      if (node.type !== 'span' || node.props.className !== 'text-sm text-foreground') return c;
+      const action = typeof c[2] === 'string' ? localizeActionPhrase(c[2]) : c[2];
+      return ['“',c[0],'”现已获得权限：',action];
+    }),
     seq([C,C,C],(c,node) => {
       if (node.type !== 'span' || node.props.className !== 'text-xs text-muted-foreground') return c;
       const scopes = {'Allowed in this conversation':'已在此对话中允许','Always allowed in this project':'已在此项目中始终允许',
@@ -5739,7 +8596,7 @@
       return display !== text ? React.cloneElement(node,{children:display}) : node;
     }
   });
-  ui('builtin-skill-tooltip', ['description:','openUri:',' skill`'], [], {
+  ui('builtin-skill-tooltip', ['description:','openUri:',' skill'], [], {
     element(node,props,React) {
       const skill = builtinSkill(props.path,props.name);
       if (!skill) return node;
@@ -5848,9 +8705,7 @@
         : text === 'New Side Question' ? label(text,'新建临时问题') : text,'native-side-question-tab-title']
   ];
   const nativeTabOwners = new WeakSet();
-  for (const key of Object.getOwnPropertyNames(window)) {
-    const value = Object.getOwnPropertyDescriptor(window,key)?.value;
-    if (!value || typeof value !== 'object' || value.window === value) continue;
+  for (const {key: objKey, value} of snapshotObjects) {
     for (const [type,markers,display,kind] of nativeTabTitles) {
       const owner = Object.getOwnPropertyDescriptor(value,type)?.value;
       if (!owner || typeof owner !== 'object' || nativeTabOwners.has(owner)) continue;
@@ -5859,6 +8714,7 @@
       const source = sourceOf(original);
       if (!markers.every(marker => source.includes(marker))) continue;
       nativeTabOwners.add(owner);
+      discoveredObjKeys.add(objKey);
       const wrapper = function nativeTabTitle(view,...args) {
         const text = Reflect.apply(original,this,[view,...args]);
         return owner.getTabTitle === wrapper ? display(text,view) : text;
@@ -5866,7 +8722,7 @@
       install('getTabTitle',original,wrapper,kind,owner);
     }
   }
-  const swarmPaneTitleEntry = nativeFunctions.find(entry => entry.source.includes('.sidecarView;') &&
+  const swarmPaneTitleEntry = byMarker('.sidecarView;').find(entry => entry.source.includes('.sidecarView;') &&
     entry.source.includes('.sidecarId===') && entry.source.includes('.path===') && entry.source.includes('?.title'));
   if (swarmPaneTitleEntry) install(swarmPaneTitleEntry.key,swarmPaneTitleEntry.original,function nativeSwarmPaneTitle(view,...args) {
     const text = Reflect.apply(swarmPaneTitleEntry.original,this,[view,...args]);
@@ -5895,9 +8751,10 @@
       return React.cloneElement(value,{renderFrame:display});
     }
   });
-  const swarmIframeEntry = [...nativeFunctions,...nativeComponentFunctions].find(entry =>
+  const swarmIframeEntry = byMarkerWithComponents('dataset.testid="sidecar-iframe"').find(entry =>
     entry.source.includes('reloadTrigger:') && entry.source.includes('dataset.testid="sidecar-iframe"') &&
     entry.source.includes('.createElement("iframe")'));
+  if (swarmIframeEntry?.rootWindowKey) discoveredObjKeys.add(swarmIframeEntry.rootWindowKey);
   if (swarmIframeEntry) install(swarmIframeEntry.key,swarmIframeEntry.original,function nativeSwarmIframe(props,...args) {
     // The memo owner retains its identity and runs its native Hooks/effect
     // sequence once, with the original URL and lifecycle inputs.
@@ -6036,7 +8893,7 @@
       return children.some((node,index) => node !== value.props.children[index]) ? React.cloneElement(value,{children}) : value;
     }
   });
-  ui('builtin-agent-customization-row', ['`agent-${','actionsPaddingClass:','Toggle ${'], [], {
+  ui('builtin-agent-customization-row', ['`agent-${','actionsPaddingClass:','Toggle '], [], {
     result(value,props) {
       const display = builtinAgentDisplay(props.agent,props.path);
       return display && value?.name === props.agent.name
@@ -6057,7 +8914,7 @@
   // typeName fallback. Translate that expression before its origin is lost.
   const subagentTabType = new RegExp(`(\\?\\.role\\|\\|)(${identifier}\\?\\.typeName)(\\|\\|void 0)`);
   const subagentTabFallback = new RegExp(`\\)\\|\\|${identifier}\\|\\|"Subagent"`);
-  const subagentTabEntry = nativeFunctions.find(entry => entry.source.includes('trajectoryMetadata?.subagentSpec') &&
+  const subagentTabEntry = byMarker('trajectoryMetadata?.subagentSpec').find(entry => entry.source.includes('trajectoryMetadata?.subagentSpec') &&
     subagentTabType.test(entry.source) && subagentTabFallback.test(entry.source));
   if (subagentTabEntry) {
     const source = subagentTabEntry.source.replace(subagentTabType,'$1__chStatusLabel($2)$3');
@@ -6072,10 +8929,10 @@
   }
   // The newer tab header reads a shared summary also used by navigation.
   // Supply its selector with a display-only projection of the native summary.
-  const subagentHeaderEntry = nativeFunctions.find(entry => entry.source.includes('"subagent-tab-header-title"') &&
+  const subagentHeaderEntry = byMarker('"subagent-tab-header-title"').find(entry => entry.source.includes('"subagent-tab-header-title"') &&
     entry.source.includes('?.toolSummary||'));
   const headerSummaryCall = subagentHeaderEntry?.source.match(new RegExp(`(${identifier})\\((${identifier}\\?\\.childCascadeId)\\)\\?\\.toolSummary`));
-  const agentSummaryEntry = nativeFunctions.find(entry => entry.source.includes('trajectoryMetadata?.subagentSpec') &&
+  const agentSummaryEntry = byMarker('trajectoryMetadata?.subagentSpec').find(entry => entry.source.includes('trajectoryMetadata?.subagentSpec') &&
     entry.source.includes('subagentName:') && entry.source.includes('toolSummary:'));
   if (headerSummaryCall && agentSummaryEntry) {
     try {
@@ -6092,7 +8949,7 @@
       }
     } catch { /* A changed summary provider keeps the native tab title. */ }
   }
-  const agentSearchEntry = nativeFunctions.find(entry => entry.source.includes('trimmedQuery:') &&
+  const agentSearchEntry = byMarker('group:"Subagents"').find(entry => entry.source.includes('trimmedQuery:') &&
     entry.source.includes('group:"Subagents"') && entry.source.includes('subagentSpec?.role||'));
   if (agentSearchEntry) {
     const rawTitle = new RegExp(`title:(${identifier}\\.trajectoryMetadata\\?\\.subagentSpec\\?\\.role)\\|\\|(${identifier}\\.trajectoryMetadata\\?\\.subagentSpec\\?\\.typeName)\\|\\|"Subagent"`);
@@ -6110,7 +8967,7 @@
   }
   const subagentApprovalLabels = {'Waiting to confirm a sensitive action':'等待确认敏感操作',
     'Waiting for computer app access approval':'等待批准应用访问权限','Needs your approval':'等待你批准'};
-  const subagentApprovalEntry = nativeFunctions.find(({source}) =>
+  const subagentApprovalEntry = byMarker('Waiting to confirm a sensitive action').find(({source}) =>
     ['Waiting to confirm a sensitive action','Waiting for computer app access approval','Wants to run: '].every(marker => source.includes(marker)));
   if (subagentApprovalEntry) install(subagentApprovalEntry.key,subagentApprovalEntry.original,function nativeSubagentApproval(...args) {
     const text = Reflect.apply(subagentApprovalEntry.original,this,args);
@@ -6176,7 +9033,7 @@
     }
   });
   ui('notebook-path-fallback', ['Unknown Notebook'], [], {
-    labels:{'Unknown Notebook':'未知笔记本'},elementProperties:['title','content']
+    labels:{'Unknown Notebook':'未知 Notebook'},elementProperties:['title','content']
   });
   ui('artifact-viewer-unavailable', ['Error: No artifact URI provided in URL parameters.','Error: Artifacts from '], [
     seq(['Error: Artifacts from ',['remote','cloud'],' conversations are not available here.'], c => {
@@ -6569,9 +9426,12 @@
       const remaining = count.props.children === 'no banked resets' ? '0' : /^(\d+) banked resets?$/.exec(count.props.children)?.[1];
       const expiry = c[10] === '' ? '' : /^, expires (.+)$/.exec(c[10])?.[1];
       if (remaining === undefined || expiry === undefined) return c;
-      return ['将使用',c[6] === 'soonest-expiring banked reset' ? '最早到期的' : '', '已存重置次数“',
-        React.cloneElement(reset,{children:bankedResetLabel(reset.props.children),'data-ch-keep':true}),'”',expiry && `（${expiry} 到期）`,
-        '，把',React.cloneElement(coverage,{children:bankedQuotaCoverage(coverage.props.children)}),'恢复至 100%。之后还剩 ',
+      const expiryText = expiry ? (scheduleDate(expiry) ?? expiry) : '';
+      const coverageText = bankedQuotaCoverage(coverage.props.children);
+      const coverageGap = /^[A-Za-z0-9]/.test(coverageText) ? ' ' : '';
+      return ['将使用',c[6] === 'soonest-expiring banked reset' ? '最早到期的' : '', '备用重置次数“',
+        React.cloneElement(reset,{children:bankedResetLabel(reset.props.children),'data-ch-keep':true}),'”',expiryText && `（${expiryText} 到期）`,
+        '，把',coverageGap,React.cloneElement(coverage,{children:coverageText}),coverageGap,'恢复至 100%。之后还剩 ',
         React.cloneElement(count,{children:remaining}),' 次。'];
     })
   ]);
@@ -6588,7 +9448,7 @@
       return React.cloneElement(node,{
         label:React.createElement('span',{'data-ch-keep':true},bankedResetLabel(resetName)),
         badge:count ? `剩余 ${count[1]} 次` : badge,
-        description:React.cloneElement(description,{children:[bankedQuotaCoverage(coverage),expires ? ` · ${expires[1]} 到期（剩 ${expires[2]} 天）` : expiry]})
+        description:React.cloneElement(description,{children:[bankedQuotaCoverage(coverage),expires ? ` · ${scheduleDate(expires[1]) ?? expires[1]} 到期（剩 ${expires[2]} 天）` : expiry]})
       });
     }
   });
@@ -6651,8 +9511,10 @@
     seq(['Add New Handler to ',C],c => ['为 ',label(c[1],c[1]),' 添加处理程序']),prefix('Handler #','处理程序 #')
   ]);
   ui('agent-id', ['Agent ID: '], [prefix('Agent ID: ','智能体 ID：')]);
-  ui('event-payload', ['Payload: ','Sent Message'], [prefix('Payload: ','载荷：')]);
-  ui('triggered-time', ['Triggered ','customSubtitle'], [prefix('Triggered ','触发于 ')], {dynamicProperties:['customSubtitle']});
+  ui('event-payload', ['Payload: ','Sent Message'], [prefix('Payload: ','负载：')]);
+  ui('triggered-time', ['Triggered ','customSubtitle'], [
+    seq(['Triggered ',C], c => ['触发于 ', typeof c[1] === 'string' ? localizeRelativeOrDate(c[1]) : c[1]])
+  ], {dynamicProperties:['customSubtitle']});
   ui('project-id', ['Project ID: ','Enterprise Gateway'], [prefix('Project ID: ','项目 ID：')],{elementProperties:['description']});
   ui('plugin-badge', ['Plugin: '], [prefix('Plugin: ','插件：')]);
   ui('plugin-bundle', ['Add All ','memberCount'], [
@@ -6773,7 +9635,7 @@
       return React.cloneElement(node,{title:label('project-clone-menu:host','从 {host} 克隆').replace('{host}',() => host)});
     }
   });
-  ui('project-clone-list', ['projectNoun:','itemTestId:','actionLabel:','data-project-name','Cloning locally'], [noMatchingProjects], {
+  ui('project-clone-list', ['itemTestId:','actionLabel:','data-project-name','Cloning locally'], [noMatchingProjects], {
     element(node,{actionLabel},React) {
       const id = node.props['data-testid'];
       if (id !== 'project-selector-clone-remote-item' && id !== 'project-selector-clone-local-item') return node;
@@ -6802,8 +9664,9 @@
   ui('delete-skill', ['delete-skill-modal','? This removes it from your config directory.'], [
     seq(['Delete ',C,'? This removes it from your config directory.'],c => ['删除 ',c[1],' 吗？这会将其从配置目录中移除。'])
   ]);
-  ui('delete-mcp', ['delete-mcp-modal','? This will remove it from your MCP configuration.'], [
-    seq(['Are you sure you want to delete ',C,'? This will remove it from your MCP configuration.'],c => ['确定删除 ',c[1],' 吗？这会将其从 MCP 配置中移除。'])
+  ui('delete-mcp', ['delete-mcp-modal','This will remove it from your MCP configuration.'], [
+    seq(['Are you sure you want to delete ',C,'? This will remove it from your MCP configuration.'],c => ['确定删除 ',c[1],' 吗？这会将其从 MCP 配置中移除。']),
+    seq(['Are you sure you want to delete ',C,'?',' ',C],c => ['确定删除 ',c[1],' 吗？',typeof c[4] === 'string' ? label(c[4],c[4]) : c[4]])
   ]);
   ui('delete-abfs', ['Are you sure you want to delete the workspace','Delete ABFS Workspace'], [
     seq(['Are you sure you want to delete the workspace',' ',C,'? This action cannot be undone.'],c => ['确定删除工作区 ',c[2],' 吗？此操作无法撤销。'])
@@ -6823,8 +9686,12 @@
     ariaLabels:{'Edit project name':'编辑项目名称','Edit workspace name':'编辑工作区名称'}
   });
   ui('automation-project', ['This project was created for','automation. '], [
-    seq(['This project was created for',' ',C,' ','automation. ',C],c => ['此项目为',c[2] === 'an' ? '一个' : c[2],'自动化任务创建。',c[5]]),
-    seq(['the ',C],c => [c[1],' '])
+    seq(['This project was created for',' ',C,' ','automation. ',C],c => {
+      const extra = typeof c[5] === 'string' ? (options.translate?.(c[5]) ?? c[5]) : c[5];
+      if (c[2] === 'an') return ['此项目专为自动化任务创建。',extra];
+      return ['此项目专为自动化任务 ',c[2],' 创建。',extra];
+    }),
+    seq(['the ',C],c => [c[1]])
   ],{elementProperties:['subtitle']});
   ui('restore-snapshot', ['Workspace > Restore to Snapshot','quick pick'], [
     seq(['A snapshot was saved before running. To restore your previous output:',C],c =>
@@ -6865,8 +9732,11 @@
   ]);
   ui('sidecar-setup', [' needs a few details from you before it can run.','Agents created by '], [
     seq([C,' needs a few details from you before it can run.'],c => [c[0],' 还需要你提供一些信息才能运行。']),
-    seq(['Agents created by ',C,' run in a dedicated',' ',C,' with its own permissions, which you can change anytime in the ',C,' settings page.',C],c =>
-      ['由 ',c[1],' 创建的智能体在专用',entityLabel(c[4]),'中运行，并使用独立权限；你可随时在',entityLabel(c[6]),'设置页修改。',typeof c[8] === 'string' && c[8].startsWith(' On top of those defaults, ') ? `在这些默认权限之外，${c[1]} 还请求以下访问权限。` : c[8]])
+    seq(['Agents created by ',C,' run in a dedicated',' ',C,' with its own permissions, which you can change anytime in the ',C,' settings page.',C],c => {
+      const tail = typeof c[8] === 'string' && c[8].startsWith(' On top of those defaults, ')
+        ? ['在这些默认权限之外，',c[1],' 还请求以下访问权限。'] : [c[8]];
+      return ['由 ',c[1],' 创建的智能体在专用',entityLabel(c[4]),'中运行，并使用独立权限；你可随时在',entityLabel(c[6]),'设置页修改。',...tail];
+    })
   ]);
   ui('security-options', ['Select one of the ',' options. Agent settings and permissions can be further customized below.'], [
     seq(['Select one of the ',['two','three'],' options. Agent settings and permissions can be further customized below.',' ',C],c =>
@@ -6904,10 +9774,11 @@
     seq(['Scan the code to open this device in Remote Control, or',' ',C,'.'],c => ['扫码在远程控制中打开此设备，或',c[2],'。'])
   ]);
   ui('schedule-summary', ['Weekly','Daily',' around'], [
-    seq([C,' around',' ',C],c => [c[0],'约 ',c[3]]),
+    seq([C,' around',' ',C],c => [c[0],' · 约 ',typeof c[3] === 'string' ? scheduleClock(c[3]) : c[3]]),
     seq([C,' on',' ',C,' around',' ',C],(c,node,props,React) => {
-      const weekday = {Monday:'一',Tuesday:'二',Wednesday:'三',Thursday:'四',Friday:'五',Saturday:'六',Sunday:'日'}[c[3]?.props?.children];
-      return weekday ? [c[0],React.cloneElement(c[3],{children:weekday}),'约 ',c[6]] : c;
+      const weekday = {Monday:'周一',Tuesday:'周二',Wednesday:'周三',Thursday:'周四',Friday:'周五',Saturday:'周六',Sunday:'周日'}[c[3]?.props?.children];
+      const time = typeof c[6] === 'string' ? scheduleClock(c[6]) : c[6];
+      return weekday ? [c[0],' · ',React.cloneElement(c[3],{children:weekday}),' · 约 ',time] : c;
     })
   ],{labels:{Hourly:'每小时',Daily:'每天',Weekly:'每周'}});
   const onboardingTermsLink = seq(['Google ',C,' Terms of Service'],c => ['Google ',c[1],' 服务条款']);
@@ -6927,9 +9798,8 @@
   const onboardingNewsletters = 'Sign up for newsletters, tips and tricks, and other notifications about';
   ui('onboarding-data-use-checkboxes', [onboardingInteractions,'Stay up to date.'], [
     seq([onboardingInteractions,' ',C,' ','and',' ',C,onboardingChangeSettings],c => [
-      label(onboardingInteractions,'允许 Google 依据以下条款收集和使用你的互动数据：'),c[2],'和',c[6],
-      label(onboardingChangeSettings,'。你随时可以在设置中更改此选项。')]),
-    seq([onboardingNewsletters+' ',C,'.'],c => [label(onboardingNewsletters,'订阅以下产品的新闻简报、使用技巧和其他通知：'),c[1],'。']),
+      '允许 Google 按照 ',c[2],' 和 ',c[6],' 收集和使用你的互动数据。你随时可以在设置中更改此选项。']),
+    seq([onboardingNewsletters+' ',C,'.'],c => ['订阅 ',c[1],' 的新闻简报、使用技巧及其他通知。']),
     onboardingTermsLink
   ],{elementProperties:['label'],labels:{'Google Privacy Policy':'Google 隐私政策'}});
   ui('debug-timing', ['Summarization retries:','Thinking duration:'], [
@@ -6949,8 +9819,13 @@
   for (const marker of ['prompt-section-card','tool-viewer-card','message-prompt-card-user','hideBreakdownForGroups','truncatedTokenBase:','Context usage'])
     ui(`tokens:${marker}`,[marker,' tokens'],[...tokenRules,counted('Tool Calls (','工具调用（')]);
   ui('token-count', ['tokenCount:',' tokens'], [seq([C,C,' tokens'],c => [c[0],c[1],' Token'])]);
-  for (const marker of ['directoryView','artifactView','fileView','diff-source-label'])
-    ui(`artifact-title:${marker}`,[marker,'for '],[prefix('for ','对应 ')]);
+  for (const [marker, prefixText] of [
+    ['directoryView', '目录：'],
+    ['artifactView', '所属：'],
+    ['fileView', '所属：'],
+    ['diff-source-label', '来源：']
+  ])
+    ui(`artifact-title:${marker}`,[marker,'for '],[prefix('for ',prefixText)]);
   ui('download-file', ['Download ','download:'], [prefix('Download ','下载 ')]);
   ui('captured-dom', ['Captured DOM tree for '], [
     seq(['Captured DOM tree for ',C,'.'],c => ['已捕获页面 ',c[1],' 的 DOM 树。'])
@@ -6966,32 +9841,38 @@
   });
   ui('unsupported-sidecar-path', ['This sidecar runs from a path that is not officially supported.',' See'], [
     seq(['This sidecar runs from a path that is not officially supported. Make sure your code is in a trusted location in google3.',' See',' ',C,'.'],c =>
-      ['此辅助任务从官方不支持的路径运行。请确保代码位于 google3 中的可信位置。请参阅 ',c[3],'。'])
+      ['此辅助任务的运行路径不受官方支持。请确保代码位于 google3 中的可信位置。请参阅 ',c[3],'。'])
   ]);
   ui('schedule-time-control', ['Select Hour','around','frequency'], [], {
     text(node) { return node.type === 'span' && node.props.className === 'text-muted-foreground text-xs select-none' && node.props.children === 'around' ? '大约' : null; }
   });
   ui('ai-credits-note', ['AI Credits are used when','Models Tab'], [
     seq(["AI Credits are used when you've exceeded your model quota. Keep track of your current AI Credits in the",' ',C,'.'],c =>
-      ['超出模型额度后将使用 AI 积分。你可以在“',c[2],'”标签页查看当前 AI 积分。'])
+      ['超出模型额度后将使用 AI 点数。你可以在',c[2],'查看当前 AI 点数。'])
   ],{
     elementProperties:['tooltipContent'],
     text(node) {
-      return node.type === 'button' && node.props.type === 'button' &&
-        node.props.className === 'text-blue-400 cursor-pointer hover:opacity-80' && node.props.children === 'Models Tab'
-        ? label('Models Tab','模型选项卡') : null;
+      if (node.type === 'button' && node.props.type === 'button' &&
+        node.props.className === 'text-blue-400 cursor-pointer hover:opacity-80' && node.props.children === 'Models Tab') {
+        const translated = label('Models Tab','模型标签页');
+        return translated === '模型选项卡' ? '模型标签页' : translated;
+      }
+      return null;
     },
     element(node,props,React) {
       const text = 'AI Credits Used to Generate Response';
-      return typeof node.type !== 'string' && node.props.text === text && typeof node.props.onClick === 'function'
-        ? React.cloneElement(node,{text:label(text,'生成此回复消耗了 AI 积分')}) : node;
+      if (typeof node.type !== 'string' && node.props.text === text && typeof node.props.onClick === 'function') {
+        const translated = label(text,'生成此回复消耗了 AI 点数');
+        return React.cloneElement(node,{text:translated === '生成此回复消耗了 AI 积分' ? '生成此回复消耗了 AI 点数' : translated});
+      }
+      return node;
     }
   });
 
   // Official catalog copy is display metadata. Scope dictionary keys to its
   // marketplace, item ID and current source text so another plugin with the
   // same name stays untouched and an updated catalog never gets stale copy.
-  const marketplaceCard = nativeFunctions.find(entry => entry.source.includes('"customization-card"') &&
+  const marketplaceCard = byMarker('"customization-card"').find(entry => entry.source.includes('"customization-card"') &&
     entry.source.includes('"data-card-name"'));
   ui('official-marketplace-catalog', ['customizations-marketplace','catalogEntries'], [], {
     element(node,props,React) {
@@ -7022,22 +9903,22 @@
     'android-cli-plugin','firebase','science','google-antigravity-sdk','google-developer-knowledge',
     'modern-web-guidance-plugin','google_maps_platform','flutter','data-agent-kit-plugin','google-cloud-developer'
   ].map(id => `antigravity-plugins-official/plugin/${id}`));
-  const detailEntry = nativeFunctions.find(entry => entry.source.includes('plugin-detail-tabpanel') && entry.source.includes('catalogId:'));
-  const detailMetadataEntry = nativeFunctions.find(entry => ['installedPlugin:','catalogEntry:','pluginPreview:','"plugin-detail-footer"']
+  const detailEntry = byMarker('plugin-detail-tabpanel').find(entry => entry.source.includes('plugin-detail-tabpanel') && entry.source.includes('catalogId:'));
+  const detailMetadataEntry = byMarker('"plugin-detail-footer"').find(entry => ['installedPlugin:','catalogEntry:','pluginPreview:','"plugin-detail-footer"']
     .every(marker => entry.source.includes(marker)));
-  const detailSourceEntry = nativeFunctions.find(entry => entry.source.includes('depotPath') && entry.source.includes('http://cs/'));
-  const detailHeaderEntry = nativeFunctions.find(entry => ['titleId:','badges:','subtitle:','description:','"h1"']
+  const detailSourceEntry = byMarker('http://cs/').find(entry => entry.source.includes('depotPath') && entry.source.includes('http://cs/'));
+  const detailHeaderEntry = byMarker('titleId:').find(entry => ['titleId:','badges:','subtitle:','description:','"h1"']
     .every(marker => entry.source.includes(marker)));
   const detailOwners = [
-    ['overview',['otherSidecars:','"Readme"','hooksJson']],
-    ['prompts',['plugin-suggested-prompt-row','onPromptSelected:']],
-    ['skills',['skills:','showPaths:','copyPath:']],
-    ['agents',['agents:','showPaths:','copyPath:']],
-    ['rules',['rules:','showPaths:','copyPath:']],
-    ['sidecars',['plugin-${','sidecar-row-${','pluginName:']]
-  ].map(([kind,markers]) => ({kind,markers,entry:nativeFunctions.find(entry => markers.every(marker => entry.source.includes(marker)))}));
+    ['overview',['otherSidecars:','"Readme"','hooksJson'],'otherSidecars:'],
+    ['prompts',['plugin-suggested-prompt-row','onPromptSelected:'],'plugin-suggested-prompt-row'],
+    ['skills',['skills:','showPaths:','copyPath:'],'copyPath:'],
+    ['agents',['agents:','showPaths:','copyPath:'],'copyPath:'],
+    ['rules',['rules:','showPaths:','copyPath:'],'copyPath:'],
+    ['sidecars',['plugin-${','sidecar-row-${','pluginName:'],'sidecar-row-${']
+  ].map(([kind,markers,primary]) => ({kind,markers,entry:byMarker(primary).find(entry => markers.every(marker => entry.source.includes(marker)))}));
   const sidecarModalMarkers = ['"plugin-sidecar-modal"','sidecar:','pluginName:'];
-  const sidecarModalEntry = nativeFunctions.find(entry => sidecarModalMarkers.every(marker => entry.source.includes(marker)));
+  const sidecarModalEntry = byMarker('"plugin-sidecar-modal"').find(entry => sidecarModalMarkers.every(marker => entry.source.includes(marker)));
   const nativeComponent = (node,entry) => entry && (node.type === entry.original || node.type === (entry.owner ?? window)[entry.key]);
   const detailLabel = (id,field,text) => typeof text === 'string' ? label(`marketplace:${id}:${field}:${text}`,text) : text;
   function detailMarkdown(id,text) {
@@ -7069,7 +9950,7 @@
     // installed plugin through a native lookup. Current details pass both to
     // their metadata footer, which already uses the final selected values.
     if (!detailMetadataEntry) {
-      for (const entry of nativeFunctions.filter(entry => entry.source.includes('return{plugin:') &&
+      for (const entry of byMarker('return{plugin:').filter(entry => entry.source.includes('return{plugin:') &&
         entry.source.includes('.installedPlugins)') && entry.source.includes('isLoadingPlugins') && entry.source.includes('refetch:'))) {
         install(entry.key,entry.original,function nativeDetailPluginSource(...args) {
           const result = Reflect.apply(entry.original,this,args);
@@ -7208,15 +10089,15 @@
     });
   }
 
-  const detailBreadcrumbEntry = nativeFunctions.find(entry => entry.source.includes('breadcrumb-name-skeleton') &&
+  const detailBreadcrumbEntry = byMarker('breadcrumb-name-skeleton').find(entry => entry.source.includes('breadcrumb-name-skeleton') &&
     entry.source.includes('disableRename:') && entry.source.includes('/customizations/plugins/'));
-  const breadcrumbSelector = nativeFunctions.find(entry => entry.source.includes('.installedPlugins)?.name'));
-  const breadcrumbNameEntry = breadcrumbSelector && nativeFunctions.find(entry => entry.source.includes(`{selector:${breadcrumbSelector.key}}`) && entry.source.includes('.provider'));
+  const breadcrumbSelector = byMarker('.installedPlugins)?.name').find(entry => entry.source.includes('.installedPlugins)?.name'));
+  const breadcrumbNameEntry = breadcrumbSelector && byMarker('{selector:').find(entry => entry.source.includes(`{selector:${breadcrumbSelector.key}}`) && entry.source.includes('.provider'));
   const breadcrumbStoreName = breadcrumbNameEntry?.source.match(new RegExp(`=(${identifier})\\(\\);return`))?.[1];
-  const breadcrumbStoreEntry = nativeFunctions.find(entry => entry.key === breadcrumbStoreName);
+  const breadcrumbStoreEntry = breadcrumbStoreName ? findNativeFunction(breadcrumbStoreName) : undefined;
   const breadcrumbLookupName = breadcrumbSelector?.source.match(new RegExp(`return\\s+(${identifier})\\(`))?.[1];
-  const breadcrumbLookupEntry = nativeFunctions.find(entry => entry.key === breadcrumbLookupName);
-  const breadcrumbCatalogEntry = nativeFunctions.find(entry => ['.getCachedCatalogEntry(','.fetchCatalogEntry(','return{catalogEntry:']
+  const breadcrumbLookupEntry = breadcrumbLookupName ? findNativeFunction(breadcrumbLookupName) : undefined;
+  const breadcrumbCatalogEntry = byMarker('.getCachedCatalogEntry(').find(entry => ['.getCachedCatalogEntry(','.fetchCatalogEntry(','return{catalogEntry:']
     .every(marker => entry.source.includes(marker)));
   if (detailBreadcrumbEntry && breadcrumbCatalogEntry) {
     install(breadcrumbCatalogEntry.key,breadcrumbCatalogEntry.original,function nativeBreadcrumbCatalog(...args) {
@@ -7278,7 +10159,7 @@
 
   ui('hook-handler-empty', ['No handlers configured for ','Add Handler'], [
     seq(['No handlers configured for ',C,'.'],(c,node) => node.type === 'span' && typeof c[1] === 'string'
-      ? label('No handlers configured for {event}.','尚未为 {event} 配置处理器。').replace('{event}',() => label(c[1],c[1])) : c)
+      ? label('No handlers configured for {event}.','尚未为 {event} 配置处理程序。').replace('{event}',() => label(c[1],c[1])) : c)
   ]);
   ui('account-open-panel', ['Sign in from the','Not Signed In'], [
     seq(['Open ',C,' panel'],(c,node) => node.props.variant === 'primary' && node.props.size === 'sm'
@@ -7361,7 +10242,7 @@
   }});
 
 
-  const costRowLabels = {Input:'输入',Cache:'缓存读取',Output:'输出','  Thinking':'思考','  Response (incl. tool calls)':'回复（含工具调用）',Generations:'生成次数'};
+  const costRowLabels = {Input:'输入',Cache:'缓存读取',Output:'输出','  Thinking':'  思考','  Response (incl. tool calls)':'  回复（含工具调用）',Generations:'生成次数'};
   const costHeaders = {Turn:'本次',Subagent:'子智能体','Grand Total':'对话总计','Cumulative Total':'截至此处累计'};
   const costRowText = text => own(costRowLabels,text) ? label(text,costRowLabels[text]) : null;
   const costRowRule = seq([C,':'],children => costRowText(children[0]) === null ? children : [costRowText(children[0]),'：']);
@@ -7414,7 +10295,7 @@
       ? React.cloneElement(node,{'data-ch-keep':true}) : node;
   }});
 
-  const diffSourceEntry = nativeFunctions.find(entry => entry.source.includes('case "singleEdit":return"single edit"') &&
+  const diffSourceEntry = byMarker('case "singleEdit":return"single edit"').find(entry => entry.source.includes('case "singleEdit":return"single edit"') &&
     entry.source.includes('case "agentEdits":return"all agent edits"') && entry.source.includes('case "commit":return'));
   if (diffSourceEntry) install(diffSourceEntry.key,diffSourceEntry.original,function nativeDiffSource(info,...args) {
     const text = Reflect.apply(diffSourceEntry.original,this,[info,...args]);
@@ -7526,7 +10407,7 @@
     },
     element(node,props,React) {
       return node.type === 'img' && ['Before','After'].includes(props.label) && node.props.alt === `${props.label} ${props.fileName ?? 'image'}`
-        ? React.cloneElement(node,{alt:`${label(props.label,props.label === 'Before' ? '修改前' : '修改后')} ${props.fileName ?? 'image'}`}) : node;
+        ? React.cloneElement(node,{alt:`${label(props.label,props.label === 'Before' ? '修改前' : '修改后')} ${props.fileName ?? '图片'}`}) : node;
     }
   });
   ui('plugin-theme-fallback', ['Unnamed Theme','.themes.map','MarkdownRenderer:'], [], {
@@ -7679,7 +10560,7 @@
   });
   // The native memo selects supplied error messages/parts before this literal
   // fallback. Change that source branch while sharing the existing UI owner.
-  const internalToolErrorEntry = nativeFunctions.find(entry => entry.source.includes('Full Error') &&
+  const internalToolErrorEntry = byMarker('"The agent has encountered an internal error."').find(entry => entry.source.includes('Full Error') &&
     entry.source.includes('errorDetails:') && entry.source.includes('"The agent has encountered an internal error."'));
   if (internalToolErrorEntry) {
     const original = internalToolErrorEntry.invoke ?? internalToolErrorEntry.original;
@@ -7707,7 +10588,7 @@
   ]);
 
   // Native project placeholders share their display slots with real names.
-  for (const field of ['sectionId','projectId']) ui('standalone-'+field,[field+':','"outside-of-project"?"Standalone"'],[],{
+  for (const field of ['sectionId','projectId']) ui('standalone-'+field,[field+':','"outside-of-project"','"Standalone"'],[],{
     element(node,props,React) {
       if (node.type !== 'span' || node.props.className !== 'truncate' || typeof node.props.children !== 'string') return node;
       return props[field] === 'outside-of-project'
@@ -7895,7 +10776,7 @@
       return changed ? React.cloneElement(node,{serverNotes:next}) : node;
     }
   });
-  const manualMcpAuthEntry = nativeFunctions.find(entry => entry.source.includes('.pluginAuthProvider') && entry.source.includes('.variables?.length') && entry.source.includes('.headers??{}') && entry.source.includes('"authorization"'));
+  const manualMcpAuthEntry = byMarker('.pluginAuthProvider').find(entry => entry.source.includes('.pluginAuthProvider') && entry.source.includes('.variables?.length') && entry.source.includes('.headers??{}') && entry.source.includes('"authorization"'));
   function mcpRowNativeWarning(props) {
     const state = props.state, spec = state?.spec;
     if (!state || !props.isAllowedByAdmin) return null;
@@ -7966,8 +10847,9 @@
 
   // The browser action formatter first accepts supplied intent text. Translate
   // only its own action fallbacks, before progress/animation owns the string.
-  const browserActionEntry = nativeFunctions.find(entry => entry.source.includes('"Going forward"') &&
-    entry.source.includes('"Double-clicking"') && entry.source.includes('"select_option"') && entry.source.includes('`Opening ${'));
+  const browserActionEntry = byMarker('"Going forward"').find(entry => entry.source.includes('"Going forward"') &&
+    entry.source.includes('"Double-clicking"') && entry.source.includes('"select_option"') &&
+    (entry.source.includes('`Opening ${') || entry.source.includes('"Opening "+')));
   if (browserActionEntry) install(browserActionEntry.key,browserActionEntry.original,function nativeBrowserAction(action,params,...rest) {
     const text = Reflect.apply(browserActionEntry.original,this,[action,params,...rest]);
     if (typeof params?.intent === 'string' && params.intent.trim()) return text;
@@ -7985,7 +10867,7 @@
   },'native-browser-action',browserActionEntry.owner ?? window);
 
   // Date labels are native source-browser display strings, not user titles.
-  const sourceDateEntry = nativeFunctions.find(entry => entry.source.includes('`Today ${') &&
+  const sourceDateEntry = byMarker('toLocaleTimeString("en-US"').find(entry => entry.source.includes('`Today ${') &&
     entry.source.includes('`Yesterday ${') && entry.source.includes('toLocaleTimeString("en-US"'));
   if (sourceDateEntry) {
     const source = sourceDateEntry.source.split('"en-US"').join('"zh-CN"');
@@ -7999,13 +10881,14 @@
 
   // The validation result can contain stdout. Change only the two defaults
   // generated when stdout is absent; matching command output stays verbatim.
-  const validationResultEntry = nativeFunctions.find(entry => entry.source.includes('"Validation timed out."') &&
-    entry.source.includes('`Exited with code ${') && entry.source.includes('.exitCode===0'));
+  const validationResultEntry = byMarker('"Validation timed out."').find(entry => entry.source.includes('"Validation timed out."') &&
+    (entry.source.includes('`Exited with code ${') || entry.source.includes('"Exited with code "+')) && entry.source.includes('.exitCode===0'));
   if (validationResultEntry) {
     let localized;
     const source = validationResultEntry.source
       .replace('"Validation timed out."','__chStatusLabel("timeout")')
-      .replace(/`Exited with code \$\{([^{}]+)\}\.`/,'__chStatusLabel("exit",$1)');
+      .replace(/`Exited with code \$\{([^{}]+)\}\.`/,'__chStatusLabel("exit",$1)')
+      .replace(/"Exited with code "\+([^;+]+)\+"\."/,'__chStatusLabel("exit",$1)');
     try { localized = compileFormatter(source,(kind,value) => kind === 'timeout'
       ? label('Validation timed out.','校验超时。')
       : label('validation-exit-code','已退出，退出码为 {code}。').replace('{code}',() => String(value))); }
@@ -8019,7 +10902,7 @@
   // the selector's two known display calls, leaving the const and UI actions
   // intact. The shared UI projection also protects real environment names.
   const environmentSelectorMarkers = ['resourceManagementProps:','"Select Environment"','"select-none truncate max-w-36"'];
-  const environmentSelectorEntry = nativeFunctions.find(entry => environmentSelectorMarkers.every(marker => entry.source.includes(marker)));
+  const environmentSelectorEntry = byMarker('resourceManagementProps:').find(entry => environmentSelectorMarkers.every(marker => entry.source.includes(marker)));
   if (environmentSelectorEntry) {
     const call = environmentSelectorEntry.source.match(new RegExp(
       `className:"select-none truncate max-w-36"\\},((${identifier})\\((${identifier},${identifier},${identifier})\\))`));
@@ -8030,9 +10913,9 @@
     const displaySlot = call && `className:"select-none truncate max-w-36"},${call[1]}`;
     const tooltipSlot = call && `className:"font-semibold"},${call[1]}`;
     if (call && environmentSelectorEntry.source.includes(tooltipSlot) && helperSource.includes('"Local Checkout"') &&
-      helperSource.includes('"Unknown Environment"') && helperSource.includes('`Work in ${')) {
+      helperSource.includes('"Unknown Environment"') && (helperSource.includes('`Work in ${') || helperSource.includes('"Work in "+'))) {
       const original = environmentSelectorEntry.invoke ?? environmentSelectorEntry.original;
-      const fixedLabels = {'Local Checkout':'项目目录','New Workspace':'新建工作区','New Worktree':'新建工作树',Cloud:'云端','Unknown Environment':'未知环境'};
+      const fixedLabels = {'Local Checkout':'项目目录','New Workspace':'新建工作区','New Worktree':'新建工作树',Cloud:'云端',Remote:'远程','Unknown Environment':'未知环境'};
       const source = environmentSelectorEntry.source
         .replace(displaySlot,() => `className:"select-none truncate max-w-36"},__chStatusLabel(${call[3]})`)
         .replace(tooltipSlot,() => `className:"font-semibold"},__chStatusLabel(${call[3]})`);
@@ -8041,8 +10924,9 @@
         if (!prepared) {
           prepared = true;
           try {
-            const localizedHelper = localizeLiterals({source:helperSource.replace(/`Work in \$\{([^{}]+)\}`/,
-              (_whole,path) => `(__chStatusLabel("work-in",${path}))`)},Object.keys(fixedLabels),[],(text,path) => {
+            const localizedHelper = localizeLiterals({source:helperSource
+              .replace(/`Work in \$\{([^{}]+)\}`/,(_whole,path) => `(__chStatusLabel("work-in",${path}))`)
+              .replace(/"Work in "\+([A-Za-z_$][\w$.]*)/,(_whole,path) => `(__chStatusLabel("work-in",${path}))`)},Object.keys(fixedLabels),[],(text,path) => {
               if (text === 'work-in') return label('environment-work-in','在 {path} 中工作').replace('{path}',() => path);
               return text === 'Unknown Environment' ? label('native-environment-unknown',fixedLabels[text]) : label(text,fixedLabels[text]);
             });
@@ -8123,7 +11007,8 @@
     }
   });
 
-  const localCheckoutEntry = nativeFunctions.find(entry => entry.source.includes('`Work locally on ${') && entry.source.includes('onSelectSot:'));
+  const localCheckoutEntry = byMarker('onSelectSot:').find(entry =>
+    (entry.source.includes('`Work locally on ${') || entry.source.includes('"Work locally on "+')) && entry.source.includes('onSelectSot:'));
   if (localCheckoutEntry) {
     let localized;
     try { localized = localizeLiterals(localCheckoutEntry,[],['Work locally on'],text => label(text,'在本机使用')); }
@@ -8136,7 +11021,7 @@
 
   // Skill names are source data unless the native formatter has no usable name
   // or path. Translate its own numbered fallback, never the resulting string.
-  const unnamedSkillEntry = nativeFunctions.find(entry => entry.source.includes('`Unnamed skill ${') &&
+  const unnamedSkillEntry = byMarker('`Unnamed skill ${').find(entry => entry.source.includes('`Unnamed skill ${') &&
     entry.source.includes('.startsWith("/")'));
   if (unnamedSkillEntry) {
     let localized;
@@ -8223,10 +11108,10 @@
   // Native fallbacks share their final slots with user names and descriptions.
   // Replace only their owned literals, then let the existing UI projection run.
   for (const spec of [
-    {id:'running-panel-task-fallback',markers:['"running-items-panel"','"running_task_item"','"Background task"'],labels:{'Background Task':'后台任务','Background task':'后台任务'}},
-    {id:'main-agent-name-fallback',markers:['agent-selector-label','mainAgentName','"Main Agent"'],labels:{'Main Agent':'主智能体'}}
+    {id:'running-panel-task-fallback',primary:'"running-items-panel"',markers:['"running-items-panel"','"running_task_item"','"Background task"'],labels:{'Background Task':'后台任务','Background task':'后台任务'}},
+    {id:'main-agent-name-fallback',primary:'agent-selector-label',markers:['agent-selector-label','mainAgentName','"Main Agent"'],labels:{'Main Agent':'主智能体'}}
   ]) {
-    const entry = [...nativeFunctions,...nativeComponentFunctions].find(entry => spec.markers.every(marker => entry.source.includes(marker)));
+    const entry = byMarkerWithComponents(spec.primary).find(entry => spec.markers.every(marker => entry.source.includes(marker)));
     if (!entry) continue;
     const original = entry.invoke ?? entry.original;
     let prepared = false, localized;
@@ -8242,7 +11127,7 @@
     ui(spec.id,spec.markers);
   }
 
-  const authStatusEntry = nativeFunctions.find(entry => entry.source.includes('"auth-status"') &&
+  const authStatusEntry = byMarker('"auth-status"').find(entry => entry.source.includes('"auth-status"') &&
     entry.source.includes('"validatingLogin"') && entry.source.includes('"To use the agent, please login "'));
   if (authStatusEntry) install(authStatusEntry.key,authStatusEntry.original,function nativeAuthStatus(state,...args) {
     const value = Reflect.apply(authStatusEntry.original,this,[state,...args]);
@@ -8260,7 +11145,7 @@
   },'native-auth-status',authStatusEntry.owner ?? window);
   // Browser commands retain their lexical async handler in the input's default
   // commandHooks array. Its writable callback slots are the native entry point.
-  const browserInputEntry = nativeFunctions.find(entry => entry.source.includes('"AgentManagerInputBox"') &&
+  const browserInputEntry = byMarker('"AgentManagerInputBox"').find(entry => entry.source.includes('"AgentManagerInputBox"') &&
     entry.source.includes('commandHooks:'));
   const browserHooksName = browserInputEntry?.source.match(new RegExp(`\\bcommandHooks\\s*:\\s*${identifier}\\s*=\\s*(${identifier})`))?.[1];
   let browserCommandHooks;
@@ -8284,7 +11169,7 @@
           'Browser Configuration Required':'需要配置浏览器',
           'Browser control is gated in remote sessions.':'当前远程会话未启用浏览器控制。',
           'Remote Debugging Required':'需要启用远程调试',
-          'Chrome on the machine you are controlling is not accepting remote debugging. Complete these steps on that machine, not in this tab:':'远程设备上的 Chrome 尚未开启远程调试。请在该设备上完成以下步骤：',
+          'Chrome on the machine you are controlling is not accepting remote debugging. Complete these steps on that machine, not in this tab:':'远程设备上的 Chrome 尚未开启远程调试。请在该设备上（而非当前标签页中）完成以下步骤：',
           'To use browser tools, you need to enable remote debugging:':'使用浏览器工具前，需要先启用远程调试：',
           'Open Google Chrome on the machine running Antigravity.':'在运行 Antigravity 的设备上打开 Google Chrome。',
           'If that machine is a cloudtop, reach it via':'如果该设备是 cloudtop，请通过以下入口连接：',
@@ -8335,8 +11220,10 @@
       return match ? `${match[1]} 个文件有改动` : null;
     }
   });
-  const navigatorRangeEntry = nativeFunctions.find(entry => entry.source.includes('startIndex:') &&
-    entry.source.includes('endIndexExclusive:') && entry.source.includes('`Turn ${') && entry.source.includes('`Turns ${'));
+  const navigatorRangeEntry = byMarker('endIndexExclusive:').find(entry => entry.source.includes('startIndex:') &&
+    entry.source.includes('endIndexExclusive:') &&
+    (entry.source.includes('`Turn ${') || entry.source.includes('"Turn "+')) &&
+    (entry.source.includes('`Turns ${') || entry.source.includes('"Turns "+')));
   if (navigatorRangeEntry) install(navigatorRangeEntry.key,navigatorRangeEntry.original,function nativeTurnRange(...args) {
     const value = Reflect.apply(navigatorRangeEntry.original,this,args);
     const match = /^(Turn|Turns) (\d+)(?:–(\d+))?$/.exec(value);
@@ -8344,7 +11231,7 @@
   },'native-turn-range',navigatorRangeEntry.owner ?? window);
   // The shared lexical-child visitor owns this row's proxy and uninstall path.
   // Its message fallback is compiled when that exact child is registered below.
-  ui('navigator-row', ['timeMs:','min-w-0 truncate','text-secondary-foreground','`Turn ${'], [], {
+  ui('navigator-row', ['timeMs:','min-w-0 truncate','text-secondary-foreground','Turn '], [], {
     element(node,props,React) {
       return node.type === 'span' && node.props.className === 'min-w-0 truncate text-secondary-foreground' &&
         typeof node.props.children === 'string' ? React.cloneElement(node,{'data-ch-keep':true}) : node;
@@ -8382,11 +11269,12 @@
       'line-clamp-3 select-text break-words text-xs leading-[16.5px] text-muted-foreground'].includes(node.props.className)
       ? React.cloneElement(node,{'data-ch-keep':true}) : node;
   }});
-  const contextUnavailableEntry = nativeFunctions.find(entry => entry.source.includes('onDisabledAccess') &&
+  const contextUnavailableEntry = byMarker('onDisabledAccess').find(entry => entry.source.includes('onDisabledAccess') &&
     entry.source.includes('value:"__disabled__"') && entry.source.includes(' is currently unavailable'));
   if (contextUnavailableEntry) {
-    const source = contextUnavailableEntry.source.replace(/`@\$\{([^{}]+)\} is currently unavailable`/g,
-      (_,trigger) => `__chStatusLabel(${trigger})`);
+    const source = contextUnavailableEntry.source
+      .replace(/`@\$\{([^{}]+)\} is currently unavailable`/g,(_,trigger) => `__chStatusLabel(${trigger})`)
+      .replace(/"@"\+([A-Za-z_$][\w$.]*)\+" is currently unavailable"/g,(_,trigger) => `__chStatusLabel(${trigger})`);
     let localized;
     try { if (source !== contextUnavailableEntry.source) localized = compileFormatter(source,trigger => `@${trigger} 当前不可用`); }
     catch { /* Keep the native disabled option if its fallback syntax changes. */ }
@@ -8405,7 +11293,7 @@
       return children.some((node,index) => node !== value.props.children[index]) ? React.cloneElement(value,{children}) : value;
     }
   });
-  ui('plugin-sidecar-index-fallback', ['sidecars:','UI Extension ${','Automation ${'], [], {
+  ui('plugin-sidecar-index-fallback', ['sidecars:','Automation ','plugin-${'], [], {
     result(value,props,React) {
       if (!Array.isArray(value?.props?.children)) return value;
       const list = value.props.children[0];
@@ -8414,8 +11302,10 @@
         const item = props.sidecars?.[index],content = row?.props?.children,name = content?.props?.children?.[0];
         if (!item || item.sidecarId || item.config?.displayName || !React.isValidElement(content) || !React.isValidElement(name)) return row;
         const extension = props.type === undefined || props.type === 'extension';
-        if (name.props.children !== `${extension ? 'UI Extension' : 'Automation'} ${index+1}`) return row;
-        const labelNode = React.cloneElement(name,{children:`${extension ? '界面扩展' : '自动化'} ${index+1}`});
+        const expected = extension ? [`UI Extension ${index+1}`,`UI Plugin ${index+1}`] : [`Automation ${index+1}`];
+        if (!expected.includes(name.props.children)) return row;
+        const labelText = name.props.children.startsWith('UI Plugin ') ? `界面插件 ${index+1}` : `${extension ? '界面扩展' : '自动化'} ${index+1}`;
+        const labelNode = React.cloneElement(name,{children:labelText});
         const next = React.cloneElement(content,{children:[labelNode,...content.props.children.slice(1)]});
         return React.cloneElement(row,{children:next});
       });
@@ -8423,17 +11313,32 @@
         ? React.cloneElement(value,{children:[React.cloneElement(list,{children:rows}),...value.props.children.slice(1)]}) : value;
     }
   });
-  const worktreeDescriptionEntry = nativeFunctions.find(entry => entry.source.includes('Automatically create a new ${') &&
-    entry.source.includes('WORKTREE_SELECTOR_TOGGLE') && entry.source.includes(', and reuse ${'));
+  const worktreeDescriptionEntry = byMarker('WORKTREE_SELECTOR_TOGGLE').find(entry =>
+    (entry.source.includes('Automatically create a new ${') || entry.source.includes('"Automatically create a new "+')) &&
+    entry.source.includes('WORKTREE_SELECTOR_TOGGLE') &&
+    (entry.source.includes(', and reuse ${') || entry.source.includes('", and reuse "+')));
   if (worktreeDescriptionEntry) {
     let source = worktreeDescriptionEntry.source
       .replace(/`Automatically create a new \$\{([^{}]+)\} workspace when the conversation starts`/g,
         (_,system) => `__chStatusLabel("workspace",${system})`)
       .replace(/`Worktree from \$\{([^{}]+)\}`/g,(_,paths) => `__chStatusLabel("worktree",${paths})`)
-      .replace(/`\$\{([^{}]+)\}, and reuse \$\{([^{}]+)\}`/g,(_,summary,paths) => `__chStatusLabel("reuse",${summary},${paths})`);
+      .replace(/`\$\{([^{}]+)\}, and reuse \$\{([^{}]+)\}`/g,(_,summary,paths) => `__chStatusLabel("reuse",${summary},${paths})`)
+      .replace(/\b([A-Za-z_$][\w$]*)\.join\(", "\)/g, '$1.join("；")')
+      .replace(/"Automatically create a new "\+([A-Za-z_$][\w$]*)\+" workspace when the conversation starts, Worktree from "\+([A-Za-z_$][\w$]*)\+", and reuse "\+([A-Za-z_$][\w$]*)/g,
+        (_,system,paths,reused) => `__chStatusLabel("reuse",__chStatusLabel("workspace",${system})+"；"+__chStatusLabel("worktree",${paths}),${reused})`)
+      .replace(/"Automatically create a new "\+([A-Za-z_$][\w$]*)\+" workspace when the conversation starts, Worktree from "\+([A-Za-z_$][\w$]*)/g,
+        (_,system,paths) => `(__chStatusLabel("workspace",${system})+"；"+__chStatusLabel("worktree",${paths}))`)
+      .replace(/"Automatically create a new "\+([A-Za-z_$][\w$]*)\+" workspace when the conversation starts, and reuse "\+([A-Za-z_$][\w$]*)/g,
+        (_,system,reused) => `__chStatusLabel("reuse",__chStatusLabel("workspace",${system}),${reused})`)
+      .replace(/"Automatically create a new "\+([A-Za-z_$][\w$]*)\+" workspace when the conversation starts"/g,
+        (_,system) => `__chStatusLabel("workspace",${system})`)
+      .replace(/"Worktree from "\+([A-Za-z_$][\w$]*)\+", and reuse "\+([A-Za-z_$][\w$]*)/g,
+        (_,paths,reused) => `__chStatusLabel("reuse",__chStatusLabel("worktree",${paths}),${reused})`)
+      .replace(/"Worktree from "\+([A-Za-z_$][\w$]*)/g,
+        (_,paths) => `__chStatusLabel("worktree",${paths})`);
     let localized;
     try { if (source !== worktreeDescriptionEntry.source) localized = compileFormatter(source,(kind,first,second) =>
-      kind === 'workspace' ? `对话开始时自动创建新的 ${first} 工作区` : kind === 'worktree' ? `创建工作树，来源：${first}` : `${first}；复用：${second}`); }
+      kind === 'workspace' ? `对话开始时自动创建新的 ${first} 工作区` : kind === 'worktree' ? `从 ${first} 创建工作树` : `${first}；复用 ${second}`); }
     catch { /* Keep original resource names if the native description changes. */ }
     if (localized) {
       const wrapper = function nativeWorktreeDescription(...args) { return Reflect.apply(localized,this,args); };
@@ -8462,7 +11367,7 @@
   }
   ui('critique-hover-display',['critique-cl-hover-card-copy','lgtmsCount'],[],{element:reviewHoverDisplay});
   ui('gerrit-hover-display',['codeReviewScore','Change details unavailable'],[],{element:reviewHoverDisplay});
-  ui('hover-status-copy',['hover-card-status-item-copy','Copy ${'],[],{element:reviewHoverDisplay});
+  ui('hover-status-copy',['hover-card-status-item-copy','Copy '],[],{element:reviewHoverDisplay});
   ui('telemetry-forced-display',['telemetry-switch','userDataCollectionForceDisabled','telemetry is force disabled.'],[],{
     result(value,props,React) {
       if (!props.userSettings?.userDataCollectionForceDisabled || !React.isValidElement(value)) return value;
@@ -8470,10 +11375,11 @@
       const match = typeof text === 'string' && /^([\s\S]*)\n\nFor ([\s\S]+), this setting is disabled\. This means ([\s\S]+) does not collect any of your prompts, content, or model responses, but will still collect general usage patterns \(e\.g\., feature adoption, active user counts\)\.$/.exec(text);
       if (!match || match[1] !== props.description) return value;
       const base = options.translate?.(match[1]) ?? match[1];
-      const description = `${base}\n\n对于 ${match[2]}，此设置已停用。${match[3]} 不会收集你的提示词、内容或模型回答，但仍会收集功能使用情况、活跃用户数等一般使用模式。`;
+      const tier = match[2].replace(/ accounts$/, ' 账号').replace(/^your plan$/, '你的套餐');
+      const description = `${base}\n\n对于 ${tier}，此设置已禁用。${match[3]} 不会收集你的提示词、内容或模型回答，但仍会收集功能使用情况、活跃用户数等一般使用模式。`;
       let rightElement = value.props.rightElement;
       if (React.isValidElement(rightElement) && rightElement.props.tooltip === `For ${match[2]}, telemetry is force disabled.`)
-        rightElement = React.cloneElement(rightElement,{tooltip:`${match[2]} 已被强制关闭遥测。`,
+        rightElement = React.cloneElement(rightElement,{tooltip:`对于 ${tier}，遥测已被强制禁用。`,
           'aria-label':rightElement.props.ariaLabel ?? rightElement.props['aria-label'] ?? rightElement.props.tooltip});
       return React.cloneElement(value,{description,rightElement});
     }
@@ -8491,10 +11397,13 @@
   ui('subagent-open-tooltip',['Open Subagent:','Subagent'],[],{
     element(node,props,React) {
       if (!props.conversationId || typeof props.__chBuiltinAgentTypeName === 'string' || typeof node.type === 'string') return node;
+      const hasName = Boolean(props.title || props.subtitle);
       const display = props.title || props.subtitle || 'Subagent';
       const native = props.title && props.subtitle ? `Open Subagent: ${props.title} (${props.subtitle})` : `Open Subagent: ${display}`;
-      return node.props.children === native
-        ? React.cloneElement(node,{children:`${label('Open Subagent:','打开子智能体：')}${native.slice('Open Subagent: '.length)}`}) : node;
+      if (node.props.children !== native) return node;
+      return React.cloneElement(node,{children:hasName
+        ? `${label('Open Subagent:','打开子智能体：')}${native.slice('Open Subagent: '.length)}`
+        : label('Open Subagent','打开子智能体')});
     }
   });
   ui('inline-mcp-view-title',['mcp_app_inline__','App view for '],[],{
@@ -8507,12 +11416,16 @@
   // This expression creates an in-memory placeholder, before a real project
   // exists. Translating it here leaves every real project name untouched.
   const creatingPlaceholderPattern = /name:`Creating \$\{([A-Za-z_$][\w$]*\.lowercase)\}(?:\\u2026|…)`/;
-  const creatingPlaceholderEntry = nativeFunctions.find(entry => entry.source.includes('.addPlaceholderProject(') &&
-    entry.source.includes('isWorkspaceOnly:!0') && creatingPlaceholderPattern.test(entry.source));
+  const creatingPlaceholderTernary = /name:([A-Za-z_$][\w$]*\.lowercase)==="workspace"\?"Creating workspace(?:\\u2026|…)":"Creating project(?:\\u2026|…)"/;
+  const creatingPlaceholderEntry = byMarker('.addPlaceholderProject(').find(entry => entry.source.includes('.addPlaceholderProject(') &&
+    entry.source.includes('isWorkspaceOnly:!0') && (creatingPlaceholderPattern.test(entry.source) || creatingPlaceholderTernary.test(entry.source)));
   if (creatingPlaceholderEntry) {
     let localized;
     try {
-      localized = compileFormatter(creatingPlaceholderEntry.source.replace(creatingPlaceholderPattern,'name:__chStatusLabel($1)'),kind => {
+      const placeholderSource = creatingPlaceholderPattern.test(creatingPlaceholderEntry.source)
+        ? creatingPlaceholderEntry.source.replace(creatingPlaceholderPattern,'name:__chStatusLabel($1)')
+        : creatingPlaceholderEntry.source.replace(creatingPlaceholderTernary,'name:__chStatusLabel($1==="workspace"?"workspace":"project")');
+      localized = compileFormatter(placeholderSource,kind => {
         const names = {project:'项目',workspace:'工作区',task:'任务'};
         return own(names,kind) ? label(`Creating ${kind}…`,`正在创建${names[kind]}…`) : `Creating ${kind}…`;
       });
@@ -8521,7 +11434,7 @@
       return Reflect.apply(localized,this,args);
     },'native-project-placeholder',creatingPlaceholderEntry.owner ?? window);
   }
-  ui('voice-dock-return-tooltip', ['voice-dock-open-tooltip','Back to ${'], [], {
+  ui('voice-dock-return-tooltip', ['voice-dock-open-tooltip','Back to '], [], {
     element(node,props,React) {
       node = voiceControlDisplay(node,props,React);
       const expected = props.title ? `Back to ${props.title}` : 'Back to chat';
@@ -8531,12 +11444,16 @@
   });
   // Resume messages carry a separate display title. Keep the actual instruction
   // body and recipient unchanged when the native plugin card builds that title.
-  const pluginResumeTitleEntry = nativeFunctions.find(entry => entry.source.includes('pluginCardAutoResume') &&
-    entry.source.includes('sendAgentMessage:') && entry.source.includes('displayTitle:`Signed in:'));
+  const pluginResumeTitleEntry = byMarker('pluginCardAutoResume').find(entry => entry.source.includes('pluginCardAutoResume') &&
+    entry.source.includes('sendAgentMessage:') &&
+    (entry.source.includes('displayTitle:`Signed in:') || entry.source.includes('displayTitle:"Signed in: "+')));
   if (pluginResumeTitleEntry) {
     const source = pluginResumeTitleEntry.source
       .replace(/displayTitle:`Signed in: \$\{([^{}]+)\}`/g,(_,name) => `displayTitle:__chStatusLabel("signed-in",${name})`)
-      .replace(/displayTitle:`\$\{([^{}]+)\} installed: \$\{([^{}]+)\}`/g,(_,kind,name) => `displayTitle:__chStatusLabel(${kind},${name})`);
+      .replace(/displayTitle:`\$\{([^{}]+)\} installed: \$\{([^{}]+)\}`/g,(_,kind,name) => `displayTitle:__chStatusLabel(${kind},${name})`)
+      .replace(/displayTitle:"Signed in: "\+([A-Za-z_$][\w$.]*)/g,(_,name) => `displayTitle:__chStatusLabel("signed-in",${name})`)
+      .replace(/displayTitle:([A-Za-z_$][\w$.]*)==="skill"\?"Skill installed: "\+([A-Za-z_$][\w$.]*):"Plugin installed: "\+\2/g,
+        (_,kind,name) => `displayTitle:__chStatusLabel(${kind}==="skill"?"Skill":"Plugin",${name})`);
     const owner = pluginResumeTitleEntry.owner ?? window;
     let localized, wrapper;
     try { if (source !== pluginResumeTitleEntry.source) localized = compileFormatter(source,(kind,name) => {
@@ -8576,7 +11493,7 @@
   // The native progress factory receives the action and VCS type explicitly.
   // Wrap its result, so existing cached Git action.run callbacks receive the same
   // localized reporter through their ordinary startProgress argument.
-  const gitProgressEntry = nativeFunctions.find(entry => entry.source.includes('createStartProgress:') &&
+  const gitProgressEntry = byMarker('createStartProgress:').find(entry => entry.source.includes('createStartProgress:') &&
     entry.source.includes('reportFinished:') && entry.source.includes('`vcs-action-success-${'));
   if (gitProgressEntry) {
     const owner = gitProgressEntry.owner ?? window;
@@ -8641,7 +11558,7 @@
   // FileHeaderItem is a lexical memo object. Its native list parent identifies
   // the same writable type slot collected for ordinary global memo components.
   const nativeFileHeaderCall = new RegExp(`${identifier}\\.createElement\\((${identifier}),\\{node:${identifier},resolvedContent:`);
-  const nativeFileHeaderParent = nativeFunctions.find(entry => entry.source.includes('reviewCommentsSubscription:') &&
+  const nativeFileHeaderParent = byMarker('reviewCommentsSubscription:').find(entry => entry.source.includes('reviewCommentsSubscription:') &&
     entry.source.includes('expansion_banner') && nativeFileHeaderCall.test(entry.source));
   const nativeFileHeaderName = nativeFileHeaderParent?.source.match(nativeFileHeaderCall)?.[1];
   if (nativeFileHeaderName) try {
@@ -8667,7 +11584,7 @@
 
   // These native parents refer to const child components. Give only the
   // identified children a stable forwarding component in the same UI visitor.
-  const toastCaller = nativeFunctions.find(entry => entry.source.includes('.toasts.map(') &&
+  const toastCaller = byMarker('.toasts.map(').find(entry => entry.source.includes('.toasts.map(') &&
     entry.source.includes('toastItem:') && entry.source.includes('onNestedOverlayOpenChange:'));
   const toastComponentName = toastCaller?.source.match(new RegExp(
     `${identifier}\\.createElement\\((${identifier}),\\{key:${identifier}\\.id,toastItem:`))?.[1];
@@ -8697,29 +11614,139 @@
     const props = Object.getOwnPropertyDescriptor(value,'props')?.value;
     registerTipElement(props && Object.getOwnPropertyDescriptor(props,'children')?.value);
   }
-  for (const name of Object.getOwnPropertyNames(window)) {
-    const value = Object.getOwnPropertyDescriptor(window,name)?.value;
-    if (!value || typeof value !== 'object' || value.window === value) continue;
+  for (const {key: objKey, value} of snapshotObjects) {
     const features = Object.getOwnPropertyDescriptor(value,'features')?.value;
     const tipCards = features && Object.getOwnPropertyDescriptor(features,'tipCards')?.value;
     if (!tipCards || typeof tipCards !== 'object') continue;
+    const beforeTips = uiEntries.length;
     for (const kind of ['applyFirst','applyAll']) {
       const rules = Object.getOwnPropertyDescriptor(tipCards,kind)?.value;
       if (Array.isArray(rules)) for (const rule of rules)
         registerTipElement(rule && Object.getOwnPropertyDescriptor(rule,'feature')?.value);
     }
+    if (uiEntries.length > beforeTips) discoveredObjKeys.add(objKey);
   }
   const lexicalUiChildren = new Map(), lexicalUiParents = new Set();
   const uiDefinitionById = new Map();
-  for (const definition of uiDefinitions) if (!uiDefinitionById.has(definition.id)) uiDefinitionById.set(definition.id,definition);
+  const uiStepDefsByKind = new Map();
+  const alwaysUiDefs = [];
+  const indexedNonStepDefs = [];
+  const escapeUiMarker = marker => marker.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  for (let i = 0; i < uiDefinitions.length; i++) {
+    const definition = uiDefinitions[i];
+    definition._order = i;
+    if (!uiDefinitionById.has(definition.id)) uiDefinitionById.set(definition.id, definition);
+    if (definition.stepKind) {
+      let list = uiStepDefsByKind.get(definition.stepKind);
+      if (!list) { list = []; uiStepDefsByKind.set(definition.stepKind, list); }
+      list.push(definition);
+    } else if (!definition.markers.length) {
+      alwaysUiDefs.push(definition);
+    } else {
+      let primary = definition.markers[0];
+      for (let j = 1; j < definition.markers.length; j++) {
+        if (definition.markers[j].length > primary.length) primary = definition.markers[j];
+      }
+      indexedNonStepDefs.push({definition, primary});
+    }
+  }
+  const defsByPrimary = new Map();
+  const useCachedUiPlan = Boolean(symbolCache?.uiMap && typeof symbolCache.uiMap === 'object' && Array.isArray(symbolCache.lexLinks));
+  let uiMatcher = {regex: null, implications: null, overlaps: null};
+  const defsByToken = new Map();
+  if (!useCachedUiPlan) {
+    for (const {definition, primary} of indexedNonStepDefs) {
+      let list = defsByPrimary.get(primary);
+      if (!list) { list = []; defsByPrimary.set(primary, list); }
+      list.push(definition);
+    }
+    uiMatcher = buildMarkerMatcher([...defsByPrimary.keys()]);
+    if (uiMatcher.regex) {
+      for (const [token, implied] of uiMatcher.implications) {
+        if (implied.length === 1) {
+          defsByToken.set(token, defsByPrimary.get(token));
+        } else {
+          const merged = [];
+          const seen = new Set();
+          for (const marker of implied) {
+            for (const def of defsByPrimary.get(marker)) {
+              if (!seen.has(def)) { seen.add(def); merged.push(def); }
+            }
+          }
+          defsByToken.set(token, merged);
+        }
+      }
+    }
+  }
+  function matchFirstNonStepUiDefinitionId(source) {
+    if (!source || !uiMatcher.regex) return null;
+    uiMatcher.regex.lastIndex = 0;
+    let best = null;
+    let match;
+    while ((match = uiMatcher.regex.exec(source)) !== null) {
+      const token = match[0];
+      const defs = defsByToken.get(token);
+      for (let i = 0; i < defs.length; i++) {
+        const definition = defs[i];
+        if ((!best || definition._order < best._order) && definition.markers.every(marker => source.includes(marker))) {
+          best = definition;
+        }
+      }
+      if (uiMatcher.overlaps.has(token)) uiMatcher.regex.lastIndex = match.index + 1;
+    }
+    return best ? best.id : null;
+  }
+  function matchUiDefinitions(source, entry) {
+    const matched = [];
+    if (entry.stepKinds) {
+      for (const kind of entry.stepKinds) {
+        const list = uiStepDefsByKind.get(kind);
+        if (!list) continue;
+        for (const definition of list) {
+          if (!definition.markers.length || definition.markers.every(marker => source.includes(marker))) matched.push(definition);
+        }
+      }
+    }
+    for (const definition of alwaysUiDefs) matched.push(definition);
+    if (source && uiMatcher.regex) {
+      uiMatcher.regex.lastIndex = 0;
+      let seen = null;
+      let match;
+      while ((match = uiMatcher.regex.exec(source)) !== null) {
+        const token = match[0];
+        const defs = defsByToken.get(token);
+        for (let i = 0; i < defs.length; i++) {
+          const definition = defs[i];
+          if (seen?.has(definition)) continue;
+          if (definition.markers.every(marker => source.includes(marker))) {
+            if (matched.length > 0 && !seen) seen = new Set(matched);
+            if (!seen || !seen.has(definition)) {
+              matched.push(definition);
+              seen?.add(definition);
+            }
+          }
+        }
+        if (uiMatcher.overlaps.has(token)) uiMatcher.regex.lastIndex = match.index + 1;
+      }
+    } else if (source) {
+      for (let i = 0; i < indexedNonStepDefs.length; i++) {
+        const definition = indexedNonStepDefs[i].definition;
+        if (definition.markers.every(marker => source.includes(marker))) matched.push(definition);
+      }
+    }
+    if (matched.length > 1) matched.sort((a, b) => a._order - b._order);
+    return matched;
+  }
   const uiBindingCache = new Map();
   function uiBinding(name) {
-    if (!uiBindingCache.has(name)) {
+    let cached = uiBindingCache.get(name);
+    if (!cached) {
       let child;
       try { child = readBinding(name); } catch { /* A local name may have no global binding. */ }
-      uiBindingCache.set(name,{child,source:typeof child === 'function' ? sourceOf(child) : ''});
+      cached = {child, source: typeof child === 'function' ? sourceOf(child) : '', matchedDefId: undefined};
+      uiBindingCache.set(name, cached);
     }
-    return uiBindingCache.get(name);
+    return cached;
   }
   function lexicalUiValue(parent,child,definitionId,name) {
     const definition = uiDefinitionById.get(definitionId);
@@ -8729,14 +11756,15 @@
     parent.lexicalReact ??= reactFor(source);
     const descriptor = name && Object.getOwnPropertyDescriptor(window,name);
     if (descriptor?.writable && descriptor.value === child) {
-      const entry = nativeFunctions.find(entry => entry.original === child);
+      const entry = nativeFunctionByOriginal.get(child);
       if (entry) return entry;
     }
     lexicalUiParents.add(parent);
     const existing = lexicalUiChildren.get(child);
     if (existing) return existing.entry;
     const holder = {render:child};
-    const entry = {key:'render',owner:holder,original:child,source,displayKey:`${parent.displayKey ?? parent.key}.${name ?? 'component'}`};
+    const viaFn = (!parent.owner || parent.owner === window) ? parent.key : (parent.discoveredViaFnKey ?? null);
+    const entry = {key:'render',owner:holder,original:child,source,displayKey:`${parent.displayKey ?? parent.key}.${name ?? 'component'}`,rootWindowKey:parent.rootWindowKey ?? null,discoveredViaFnKey:viaFn};
     function nativeLexicalInterface(...args) { return Reflect.apply(holder.render,this,args); }
     lexicalUiChildren.set(child,{holder,view:nativeLexicalInterface,entry});
     uiEntries?.push(entry);
@@ -8745,36 +11773,69 @@
   function lexicalUiChild(parent,name,definitionId) {
     return name ? lexicalUiValue(parent,uiBinding(name).child,definitionId,name) : null;
   }
+  let allNonStepDefinitionIds = null;
+  const rawLexLinks = [];
   function lexicalUiDescendants(parent,definitionIds) {
     if (!parent || !canWrapFunction(parent.original)) return [];
-    const names = [...new Set([...parent.source.matchAll(new RegExp(`${identifier}\\.createElement\\((${identifier}),`,'g'))].map(match => match[1]))];
-    return names.flatMap(name => {
-      const {child,source} = uiBinding(name);
+    const parentSource = parent.source;
+    if (!parentSource || !parentSource.includes('.createElement(')) return [];
+    createElementCallPattern.lastIndex = 0;
+    const seen = new Set();
+    const results = [];
+    const useIndex = definitionIds === allNonStepDefinitionIds;
+    const parentId = parent.displayKey ?? parent.key;
+    let match;
+    while ((match = createElementCallPattern.exec(parentSource)) !== null) {
+      const name = match[1];
+      if (seen.has(name)) continue;
+      seen.add(name);
+      if (useIndex && (nativeFunctionByKey.has(name) || snapshotObjectsByKey.has(name))) continue;
+      const binding = uiBinding(name);
+      const {child, source} = binding;
       if (child && typeof child === 'object') {
-        const count = nativeComponentFunctions.length;
-        collectComponent(child,`${parent.displayKey ?? parent.key}.${name}`);
-        uiEntries.push(...nativeComponentFunctions.slice(count));
-        return [];
+        if (!componentOwners.has(child)) {
+          const count = nativeComponentFunctions.length;
+          const viaFn = (!parent.owner || parent.owner === window) ? parent.key : (parent.discoveredViaFnKey ?? null);
+          collectComponent(child,`${parentId}.${name}`,parent.rootWindowKey ?? null,viaFn);
+          if (nativeComponentFunctions.length > count) {
+            const added = nativeComponentFunctions.slice(count);
+            uiEntries.push(...added);
+            if (useIndex) rawLexLinks.push({link:[parentId, name, null], parent, targets:added});
+          }
+        }
+        continue;
       }
-      const id = definitionIds.find(id => uiDefinitionById.get(id)?.markers.every(marker => source.includes(marker)));
-      const entry = id && lexicalUiValue(parent,child,id,name);
-      return entry ? [entry] : [];
-    });
+      if (!source) continue;
+      let id;
+      if (useIndex) {
+        if (binding.matchedDefId === undefined) binding.matchedDefId = matchFirstNonStepUiDefinitionId(source);
+        id = binding.matchedDefId;
+      } else {
+        id = definitionIds.find(defId => uiDefinitionById.get(defId)?.markers.every(marker => source.includes(marker)));
+      }
+      if (!id) continue;
+      const entry = lexicalUiValue(parent,child,id,name);
+      if (entry) {
+        results.push(entry);
+        if (useIndex && entry.owner && entry.owner !== window) rawLexLinks.push({link:[parentId, name, id], parent, targets:[entry]});
+      }
+    }
+    return results;
   }
   const mcpAppCall = new RegExp(`\\breturn\\s+${identifier}&&(${identifier})\\.resourceUri\\?${identifier}\\.createElement\\((${identifier}),\\{\\.\\.\\.\\1\\}\\):null`);
-  const mcpAppCaller = nativeFunctions.find(entry => entry.source.includes('getMcpAppResource:') && mcpAppCall.test(entry.source));
+  const mcpAppCaller = byMarker('getMcpAppResource:').find(entry => entry.source.includes('getMcpAppResource:') && mcpAppCall.test(entry.source));
   if (mcpAppCaller) lexicalUiChild(mcpAppCaller,mcpAppCaller.source.match(mcpAppCall)?.[2],'mcp-app-load-error');
-  for (const parent of nativeFunctions.filter(entry => entry.source.includes('supportsModelContext:') && entry.source.includes('onLaunched:') &&
+  for (const parent of byMarker('supportsModelContext:').filter(entry => entry.source.includes('supportsModelContext:') && entry.source.includes('onLaunched:') &&
     entry.source.includes('.serverName') && entry.source.includes('.toolName') && entry.source.length < 1000))
     lexicalUiDescendants(parent,['mcp-app-pane-state']);
   const costSummaryDefinition = uiDefinitions.find(value => value.id === 'cost-summary');
-  const costSummaryOwner = nativeFunctions.find(entry => costSummaryDefinition.markers.every(marker => entry.source.includes(marker)));
+  const costSummaryOwner = byMarker('Cost summary:').find(entry => costSummaryDefinition.markers.every(marker => entry.source.includes(marker)));
   for (const panel of lexicalUiDescendants(costSummaryOwner,['cost-sections']))
     lexicalUiDescendants(panel,['cost-token-row','cost-rate-card']);
 
-  const imageDiffOwner = nativeFunctions.find(entry => entry.source.includes('image-diff-view') && entry.source.includes('Image preview not available'));
+  const imageDiffOwner = byMarker('image-diff-view').find(entry => entry.source.includes('image-diff-view') && entry.source.includes('Image preview not available'));
   lexicalUiDescendants(imageDiffOwner,['image-diff-side-fallback']);
-  for (const entry of [...nativeFunctions,...nativeComponentFunctions]) {
+  for (const entry of byMarkerWithComponents('remarkPlugins:')) {
     const source = entry.source;
     if (!source.includes('remarkPlugins:') || !source.includes('rehypePlugins:')) continue;
     const name = source.match(new RegExp(`\\bcomponents:(${identifier})\\b`))?.[1];
@@ -8791,12 +11852,15 @@
       if (key === 'agent-embed') for (const mode of lexicalUiDescendants(slot,['agent-embed-mode']))
         lexicalUiDescendants(mode,['agent-embed-fallback','agent-embed-content']);
     }
-    if (found) break;
+    if (found) {
+      if (entry.rootWindowKey) discoveredObjKeys.add(entry.rootWindowKey);
+      break;
+    }
   }
-  const compactMediaParent = nativeFunctions.find(entry => entry.source.includes('resolveUrl:') &&
+  const compactMediaParent = byMarker('resolveUrl:').find(entry => entry.source.includes('resolveUrl:') &&
     ['images:','videos:','audio:','pdfs:','type:"media"','type:"audio"'].every(marker => entry.source.includes(marker)));
   lexicalUiDescendants(compactMediaParent,['compact-audio-default','compact-media-default']);
-  const artifactMediaParent = nativeFunctions.find(entry => entry.source.includes('fileExt:') &&
+  const artifactMediaParent = byMarker('case "recording":').find(entry => entry.source.includes('fileExt:') &&
     entry.source.includes('contents:') && entry.source.includes('case "recording":') && entry.source.includes('case "audio":'));
   for (const entry of lexicalUiDescendants(artifactMediaParent,['artifact-audio-default'])) {
     const original = entry.invoke ?? entry.original;
@@ -8811,10 +11875,12 @@
     };
   }
 
-const navigatorGroupEntry = nativeFunctions.find(entry => entry.source.includes('conversation-navigator-group-card') &&
+const navigatorGroupEntry = byMarker('conversation-navigator-group-card').find(entry => entry.source.includes('conversation-navigator-group-card') &&
     entry.source.includes('getTurnQueryArg:') && entry.source.includes('timeMs:'));
   for (const entry of lexicalUiDescendants(navigatorGroupEntry,['navigator-row'])) {
-    const source = entry.source.replace(/`Turn \$\{([^{}]+)\}`/g,(_,index) => `__chStatusLabel(${index})`);
+    const source = entry.source
+      .replace(/`Turn \$\{([^{}]+)\}`/g,(_,index) => `__chStatusLabel(${index})`)
+      .replace(/"Turn "\+String\(([^)]+)\)/g,(_,index) => `__chStatusLabel(${index})`);
     let localized;
     try { if (source !== entry.source) localized = compileFormatter(source,index => `第 ${index} 轮对话`); }
     catch { /* A changed native row keeps its original message fallback. */ }
@@ -8828,8 +11894,43 @@ const navigatorGroupEntry = nativeFunctions.find(entry => entry.source.includes(
   // components without relying on their minified binding being writable.
   // Step definitions belong to the registry's stepKind slot. Empty markers
   // cannot identify a child: every source would match and pull in unrelated UI.
-  const definitionIds = uiDefinitions.filter(value => !value.stepKind && value.markers.length).map(value => value.id);
-  for (let index=0;index<uiEntries.length;index++) lexicalUiDescendants(uiEntries[index],definitionIds);
+  const definitionIds = indexedNonStepDefs.map(item => item.definition.id);
+  allNonStepDefinitionIds = definitionIds;
+  if (useCachedUiPlan) {
+    const uiEntryById = new Map();
+    for (let i = 0; i < uiEntries.length; i++) {
+      uiEntryById.set(uiEntries[i].displayKey ?? uiEntries[i].key, uiEntries[i]);
+    }
+    for (let i = 0; i < symbolCache.lexLinks.length; i++) {
+      const link = symbolCache.lexLinks[i];
+      if (!Array.isArray(link) || link.length !== 3) { cacheMismatch = true; break; }
+      const [parentId, childName, defId] = link;
+      const parent = uiEntryById.get(parentId);
+      if (!parent || !canWrapFunction(parent.original)) { cacheMismatch = true; break; }
+      const binding = uiBinding(childName);
+      if (defId === null) {
+        if (!binding.child || typeof binding.child !== 'object') { cacheMismatch = true; break; }
+        if (!componentOwners.has(binding.child)) {
+          const count = nativeComponentFunctions.length;
+          const viaFn = (!parent.owner || parent.owner === window) ? parent.key : (parent.discoveredViaFnKey ?? null);
+          collectComponent(binding.child,`${parentId}.${childName}`,parent.rootWindowKey ?? null,viaFn);
+          if (nativeComponentFunctions.length > count) {
+            const added = nativeComponentFunctions.slice(count);
+            for (let j = 0; j < added.length; j++) {
+              uiEntries.push(added[j]);
+              uiEntryById.set(added[j].displayKey ?? added[j].key, added[j]);
+            }
+          }
+        }
+      } else {
+        const entry = lexicalUiValue(parent, binding.child, defId, childName);
+        if (!entry) { cacheMismatch = true; break; }
+        uiEntryById.set(entry.displayKey ?? entry.key, entry);
+      }
+    }
+  } else {
+    for (let index=0;index<uiEntries.length;index++) lexicalUiDescendants(uiEntries[index],definitionIds);
+  }
 
   // Translate app-supplied status text and draft defaults in their owners.
   const translateStatusCopy = text => options.translate?.(text) ?? text;
@@ -8838,41 +11939,74 @@ const navigatorGroupEntry = nativeFunctions.find(entry => entry.source.includes(
     return title === undefined ? label(`inbox-triage:${text}`,text) :
       label('inbox-triage:Resolved "{title}"','已将“{title}”标为已处理').replace('{title}',() => title);
   }
-  for (const [markers,literals,kind = 'native-conversation-status',copy = translateStatusCopy] of [
+  const extraUiEntries = uiEntries.slice(nativeFunctions.length);
+  for (const [markers,literals,kind = 'native-conversation-status',copy = translateStatusCopy,primary = markers[0]] of [
     [['sparseNoticeSteps:','Activate Load older messages to continue.','"Loaded older messages"'],
-      /"(?:Loaded older messages|No more older messages|Couldn't load older messages\. Try again\.)"|`No visible messages in last \$\{[\w$]+\} steps\. Activate Load older messages to continue\.`/g],
+      /"(?:Loaded older messages|No more older messages|Couldn't load older messages\. Try again\.)"|`No visible messages in last \$\{[\w$]+\} steps\. Activate Load older messages to continue\.`/g,'native-conversation-status',translateStatusCopy,'sparseNoticeSteps:'],
     [['shouldAnnounce:','Still thinking, ${','"Done."'],
-      /"(?:Working|Thinking|Done\.|User cancelled agent execution\.|Agent execution failed\.)"|`Still thinking, \$\{[\w$]+\} seconds`/g],
+      /"(?:Working|Thinking|Done\.|User cancelled agent execution\.|Agent execution failed\.)"|`Still thinking, \$\{[\w$]+\} seconds`/g,'native-conversation-status',translateStatusCopy,'shouldAnnounce:'],
     [['subagent-group-collapsible','"Starting":"Started"'],
-      /`\$\{[\w$]+\?"Starting":"Started"\} \$\{[\w$]+\.length\} subagents`/g],
+      /`\$\{[\w$]+\?"Starting":"Started"\} \$\{[\w$]+\.length\} subagents`/g,'native-conversation-status',translateStatusCopy,'subagent-group-collapsible'],
     // The first item of the joined Feed summary can itself look like a count.
     // Translate only the expressions that format native counts before joining.
-    [feedCardMarkers,/`\$\{([\w$]+)\} (?:subagent|task|file)\$\{\1===1\?"":\s*"s"\}`/g,'native-feed-card-count',feedCardCount],
+    [feedCardMarkers,/`\$\{([\w$]+)\} (?:subagent|task|file)\$\{\1===1\?"":\s*"s"\}`/g,'native-feed-card-count',feedCardCount,'"feed-card-step-progress"'],
     [['sidebar_inbox_resolved_state','resolve-conversation-${','Returned conversation to Inbox','Moved to Resolved.'],
       /`Resolved "\$\{[\w$]+\.trim\(\)\}"`|"(?:Conversation resolved|Moved to Resolved\.|Returned conversation to Inbox)"/g,
-      'native-inbox-triage',inboxTriageCopy],
-    [ephemeralToolStatusMarkers, /"(?:Working|Waiting for your approval)"/g],
+      'native-inbox-triage',inboxTriageCopy,'sidebar_inbox_resolved_state'],
+    [ephemeralToolStatusMarkers, /"(?:Working|Waiting for your approval)"/g,'native-conversation-status',translateStatusCopy,'"ephemeral-tool-status"'],
     [['remote-automation-chat-card','Help me set up a remote automation'],
-      /" Help me set up a remote automation to "/g,'native-remote-automation-draft'],
+      /" Help me set up a remote automation to "/g,'native-remote-automation-draft',translateStatusCopy,'remote-automation-chat-card'],
     [['cloud-trigger-detail-edit-in-chat','Help me update my remote automation'],
-      /` Help me update my remote automation \$\{[\w$]+\}: `/g,'native-remote-automation-draft']
+      /` Help me update my remote automation \$\{[\w$]+\}: `/g,'native-remote-automation-draft',translateStatusCopy,'cloud-trigger-detail-edit-in-chat']
   ]) {
-    const entry = uiEntries.find(candidate => markers.every(marker => candidate.source.includes(marker)));
+    const entry = byMarker(primary).find(candidate => markers.every(marker => candidate.source.includes(marker))) ??
+      extraUiEntries.find(candidate => markers.every(marker => candidate.source.includes(marker)));
     if (!entry) continue;
     const source = entry.source.replace(literals, text => `__chStatusLabel(${text})`);
     prepareNativeCallbackCopy(entry,kind,localize => compileFormatter(source,localize),copy);
   }
 
+  const REACT_PORTAL = Symbol.for('react.portal');
   const uiKeys = [], installedUiEntries = new WeakSet();
+  const discoveredUiMap = Object.create(null);
+  let activeCachedUiMap = useCachedUiPlan ? symbolCache.uiMap : null;
   function installUiEntry(entry) {
     if (installedUiEntries.has(entry)) return;
     const source = entry.source ?? sourceOf(entry.original);
-    const definitions = uiDefinitions.filter(definition => (!definition.stepKind || entry.stepKinds?.has(definition.stepKind)) &&
-      definition.markers.every(marker => source.includes(marker)));
-    if (!definitions.length && !lexicalUiParents.has(entry)) {
-      if (nativeCallbackCopyEntries.has(entry) || nativeDefaultEntries.has(entry)) install(entry.key,entry.original,function nativePreparedDisplay(...args) {
-        return Reflect.apply(entry.invoke,this,args);
-      },nativeDefaultEntries.get(entry) ?? nativeCallbackCopyEntries.get(entry),entry.owner ?? window);
+    const hasCallbackOrDefault = nativeCallbackCopyEntries.has(entry) || nativeDefaultEntries.has(entry);
+    const isLexicalParent = lexicalUiParents.has(entry);
+    if (!entry.lexicalReact && !entry.stepKinds && !isLexicalParent && !hasCallbackOrDefault && !source.includes('.createElement(')) return;
+    let definitions;
+    const entryId = entry.displayKey ?? entry.key;
+    if (activeCachedUiMap) {
+      const cachedDefIds = own(activeCachedUiMap, entryId) ? activeCachedUiMap[entryId] : null;
+      if (Array.isArray(cachedDefIds)) {
+        definitions = [];
+        for (let i = 0; i < cachedDefIds.length; i++) {
+          const def = uiDefinitionById.get(cachedDefIds[i]);
+          if (!def || (def.stepKind && !entry.stepKinds?.has(def.stepKind)) ||
+              (def.markers.length && !def.markers.every(marker => source.includes(marker)))) {
+            cacheMismatch = true;
+            return;
+          }
+          definitions.push(def);
+        }
+      } else {
+        definitions = [];
+      }
+    } else {
+      definitions = matchUiDefinitions(source, entry);
+      if (definitions.length) discoveredUiMap[entryId] = definitions.map(d => d.id);
+    }
+    if (!definitions.length && !isLexicalParent) {
+      if (hasCallbackOrDefault) {
+        if (entry.rootWindowKey) discoveredObjKeys.add(entry.rootWindowKey);
+        if (entry.discoveredViaFnKey) discoveredFnKeys.add(entry.discoveredViaFnKey);
+        install(entry.key,entry.original,function nativePreparedDisplay(...args) {
+          return Reflect.apply(entry.invoke,this,args);
+        },nativeDefaultEntries.get(entry) ?? nativeCallbackCopyEntries.get(entry),entry.owner ?? window);
+        installedUiEntries.add(entry);
+      }
       return;
     }
     const React = reactFor(source) ?? entry.lexicalReact;
@@ -8880,19 +12014,38 @@ const navigatorGroupEntry = nativeFunctions.find(entry => entry.source.includes(
     // A source adapter may already own this slot (for example IconPill's
     // resource labels). Keep it when the same component also hosts UI children.
     const invoke = entry.invoke ?? (entry.owner ?? window)[entry.key];
-    const portalName = source.match(new RegExp(`(${identifier})\\.createPortal\\b`))?.[1];
+    const portalName = source.includes('.createPortal') ? source.match(new RegExp(`(${identifier})\\.createPortal\\b`))?.[1] : null;
     let portalOwner;
     try { portalOwner = portalName && readBinding(portalName); } catch { /* A changed native portal remains untouched. */ }
+    const hasPortalOwner = Boolean(portalOwner && typeof portalOwner.createPortal === 'function');
     const rules = definitions.flatMap(definition => definition.rules);
-    const elementProperties = new Set(definitions.flatMap(definition => definition.elementProperties ?? []));
-    const objectProperties = new Set(definitions.flatMap(definition => definition.objectProperties ?? []));
+    const elementPropList = [...new Set(definitions.flatMap(definition => definition.elementProperties ?? []))];
+    const objectPropList = [...new Set(definitions.flatMap(definition => definition.objectProperties ?? []))];
+    const labelDefs = definitions.filter(definition => definition.labels);
+    const textDefs = definitions.filter(definition => definition.text);
+    const attrDefs = definitions.filter(definition => definition.attributes);
+    const ariaDefs = definitions.filter(definition => definition.ariaLabels);
+    const optionLabelDefs = definitions.filter(definition => definition.optionLabels);
+    const dynamicPropList = [...new Set(definitions.flatMap(definition => definition.dynamicProperties ?? []))];
+    const elementDefs = definitions.filter(definition => definition.element);
+    const resultDefs = definitions.filter(definition => definition.result);
+    const resultTextDef = definitions.find(definition => definition.resultText);
+    const hasPostWork = attrDefs.length > 0 || ariaDefs.length > 0 || optionLabelDefs.length > 0 || dynamicPropList.length > 0 || elementDefs.length > 0;
     function visit(value, props) {
+      if (!value || typeof value !== 'object') return value;
       if (Array.isArray(value)) {
-        const result = value.map(child => visit(child,props));
-        return result.some((child,index) => child !== value[index]) ? result : value;
+        let result = null;
+        for (let i = 0; i < value.length; i++) {
+          const child = value[i], visitedChild = visit(child, props);
+          if (visitedChild !== child) {
+            if (!result) result = value.slice();
+            result[i] = visitedChild;
+          }
+        }
+        return result ?? value;
       }
       if (!React.isValidElement(value)) {
-        if (!portalOwner || typeof portalOwner.createPortal !== 'function' || value?.$$typeof !== Symbol.for('react.portal')) return value;
+        if (!hasPortalOwner || value.$$typeof !== REACT_PORTAL) return value;
         // Existing rules still own the fixed labels inside this native portal.
         const children = visit(value.children,props);
         return children === value.children ? value : Reflect.apply(portalOwner.createPortal,portalOwner,[children,value.containerInfo,value.key]);
@@ -8908,16 +12061,20 @@ const navigatorGroupEntry = nativeFunctions.find(entry => entry.source.includes(
       }
       // Raw strings in pre/code/Markdown components remain with their owner.
       // Fixed host labels nested inside a native pre still have their own nodes.
-      if (typeof value.type === 'string' && /^(script|style|code|kbd|svg|iframe|webview)$/.test(value.type)) return value;
+      if (typeof value.type === 'string' && skippedReactTags.test(value.type)) return value;
       let next = value;
       let children = value.props.children;
       if (value.type !== 'pre') {
-        for (const rule of rules) children = rule(children,value,props,React);
-        for (const definition of definitions) {
-          const fixed = typeof children === 'string' && typeof value.type === 'string' && own(definition.labels ?? {},children)
-            ? label(children,definition.labels[children]) : null;
-          if (fixed !== null) children = fixed;
-          const text = definition.text?.({...value,props:{...value.props,children}},props);
+        for (let i = 0; i < rules.length; i++) children = rules[i](children,value,props,React);
+        if (labelDefs.length && typeof children === 'string' && typeof value.type === 'string') {
+          for (let i = 0; i < labelDefs.length; i++) {
+            const labelsObj = labelDefs[i].labels;
+            if (own(labelsObj, children)) children = label(children, labelsObj[children]);
+          }
+        }
+        for (let i = 0; i < textDefs.length; i++) {
+          const nodeArg = children === value.props.children ? value : {...value, props:{...value.props, children}};
+          const text = textDefs[i].text(nodeArg, props);
           if (text !== null && text !== undefined) children = text;
         }
       }
@@ -8925,29 +12082,43 @@ const navigatorGroupEntry = nativeFunctions.find(entry => entry.source.includes(
       // nested component, and never visit code/content/value/business props.
       const visited = visit(children,props);
       if (visited !== value.props.children) next = React.cloneElement(next,{children:visited});
-      for (const property of elementProperties) {
+      for (let i = 0; i < elementPropList.length; i++) {
+        const property = elementPropList[i];
         if (React.isValidElement(next.props[property])) {
           const localized = visit(next.props[property],props);
           if (localized !== next.props[property]) next = React.cloneElement(next,{[property]:localized});
         }
       }
-      for (const definition of definitions) {
-        for (const [original,fallback] of Object.entries(definition.attributes ?? {}))
-          if (next.type === 'button' && next.props.title === original) next = React.cloneElement(next,{title:label(original,fallback)});
-        const aria = next.props['aria-label'];
-        if (typeof aria === 'string' && own(definition.ariaLabels ?? {},aria))
-          next = React.cloneElement(next,{'aria-label':label(`aria-label:${aria}`,label(aria,definition.ariaLabels[aria]))});
-        if (definition.optionLabels) for (const property of ['primaryOption','secondaryOption','collapsableOption']) {
-          const option = next.props[property];
-          if (!option || typeof option.label !== 'string') continue;
-          const text = options.translate?.(option.label);
-          if (text && text !== option.label) next = React.cloneElement(next,{[property]:{...option,label:text}});
+      if (hasPostWork) {
+        if (attrDefs.length && next.type === 'button' && typeof next.props.title === 'string') {
+          for (let i = 0; i < attrDefs.length; i++) {
+            const title = next.props.title;
+            const attrMap = attrDefs[i].attributes;
+            if (own(attrMap, title)) next = React.cloneElement(next, {title: label(title, attrMap[title])});
+          }
         }
-        for (const property of definition.dynamicProperties ?? []) {
+        if (ariaDefs.length) {
+          for (let i = 0; i < ariaDefs.length; i++) {
+            const aria = next.props['aria-label'];
+            if (typeof aria === 'string' && own(ariaDefs[i].ariaLabels, aria))
+              next = React.cloneElement(next,{'aria-label':label(`aria-label:${aria}`,label(aria,ariaDefs[i].ariaLabels[aria]))});
+          }
+        }
+        if (optionLabelDefs.length) {
+          for (const property of ['primaryOption','secondaryOption','collapsableOption']) {
+            const option = next.props[property];
+            if (!option || typeof option.label !== 'string') continue;
+            const text = options.translate?.(option.label);
+            if (text && text !== option.label) next = React.cloneElement(next,{[property]:{...option,label:text}});
+          }
+        }
+        for (let i = 0; i < dynamicPropList.length; i++) {
+          const property = dynamicPropList[i];
           const text = next.props[property];
-          if (typeof text === 'string' && text.startsWith('Triggered ')) next = React.cloneElement(next,{[property]:'触发于 '+text.slice('Triggered '.length)});
+          if (typeof text === 'string' && text.startsWith('Triggered '))
+            next = React.cloneElement(next,{[property]:'触发于 '+localizeRelativeOrDate(text.slice('Triggered '.length))});
         }
-        if (definition.element) next = definition.element(next,props,React);
+        for (let i = 0; i < elementDefs.length; i++) next = elementDefs[i].element(next,props,React);
       }
       return next;
     }
@@ -8957,17 +12128,21 @@ const navigatorGroupEntry = nativeFunctions.find(entry => entry.source.includes(
       const lexicalView = lexicalUiChildren.get(value);
       if (lexicalView) return lexicalView.view;
       if (typeof value === 'string') {
-        const definition = definitions.find(definition => definition.resultText);
-        if (definition) return definition.resultText(value,args[0] ?? {});
+        if (resultTextDef) return resultTextDef.resultText(value,args[0] ?? {});
       }
       let result = visit(value,args[0] ?? {});
-      for (const property of objectProperties) if (React.isValidElement(result?.[property])) {
-        const localized = visit(result[property],args[0] ?? {});
-        if (localized !== result[property]) result = {...result,[property]:localized};
+      for (let i = 0; i < objectPropList.length; i++) {
+        const property = objectPropList[i];
+        if (React.isValidElement(result?.[property])) {
+          const localized = visit(result[property],args[0] ?? {});
+          if (localized !== result[property]) result = {...result,[property]:localized};
+        }
       }
-      for (const definition of definitions) if (definition.result) result = definition.result(result,args[0] ?? {},React);
+      for (let i = 0; i < resultDefs.length; i++) result = resultDefs[i].result(result,args[0] ?? {},React);
       return result;
     };
+    if (entry.rootWindowKey) discoveredObjKeys.add(entry.rootWindowKey);
+    if (entry.discoveredViaFnKey) discoveredFnKeys.add(entry.discoveredViaFnKey);
     install(entry.key,entry.original,wrapper,'native-ui',entry.owner ?? window);
     installedUiEntries.add(entry);
     uiKeys.push(entry.displayKey ?? entry.key);
@@ -8978,10 +12153,35 @@ const navigatorGroupEntry = nativeFunctions.find(entry => entry.source.includes(
   }
 
   for (const entry of uiEntries) installUiEntry(entry);
+  activeCachedUiMap = null;
+  const discoveredLexLinks = [];
+  if (!useCachedUiPlan && rawLexLinks.length) {
+    const neededEntries = new Set();
+    for (let i = rawLexLinks.length - 1; i >= 0; i--) {
+      const item = rawLexLinks[i];
+      if (!item.targets.some(target => installedUiEntries.has(target) || lexicalUiParents.has(target) || neededEntries.has(target))) continue;
+      item._keep = true;
+      neededEntries.add(item.parent);
+    }
+    const ensureRootKeys = entry => {
+      if (!entry) return;
+      if (!entry.owner || entry.owner === window) discoveredFnKeys.add(entry.key);
+      if (entry.rootWindowKey) discoveredObjKeys.add(entry.rootWindowKey);
+      if (entry.discoveredViaFnKey) discoveredFnKeys.add(entry.discoveredViaFnKey);
+    };
+    for (let i = 0; i < rawLexLinks.length; i++) {
+      const item = rawLexLinks[i];
+      if (!item._keep) continue;
+      discoveredLexLinks.push(item.link);
+      ensureRootKeys(item.parent);
+      for (let j = 0; j < item.targets.length; j++) ensureRootKeys(item.targets[j]);
+    }
+  }
+  rawLexLinks.length = 0;
 
   // This Hook returns the component supplied by the native provider. Register
   // that exact function when it becomes available, and reuse the same visitor.
-  const mermaidGetter = nativeFunctions.find(entry => entry.source.includes('MermaidDiagramComponent not found') && entry.source.includes('.MermaidDiagramComponent'));
+  const mermaidGetter = byMarker('MermaidDiagramComponent not found').find(entry => entry.source.includes('MermaidDiagramComponent not found') && entry.source.includes('.MermaidDiagramComponent'));
   if (mermaidGetter) {
     const owner = mermaidGetter.owner ?? window;
     function nativeMermaidGetter(...args) {
@@ -8999,7 +12199,7 @@ const navigatorGroupEntry = nativeFunctions.find(entry => entry.source.includes(
   // The old sidebar also keeps its row component in a lexical const. Identify
   // that row only through its native Subagents caller, then project its visible
   // elements after the writable section owner has run its children callback.
-  const subagentSidebarEntry = nativeFunctions.find(entry => entry.source.includes('"Stop All Subagents"') &&
+  const subagentSidebarEntry = byMarker('"Stop All Subagents"').find(entry => entry.source.includes('"Stop All Subagents"') &&
     entry.source.includes('"No subagents"') && entry.source.includes('depth:0,activeConversationId:'));
   const subagentSidebarRowName = subagentSidebarEntry?.source.match(new RegExp(
     `${identifier}\\.createElement\\((${identifier}),\\{key:${identifier},conversationId:${identifier},depth:0,activeConversationId:`))?.[1];
@@ -9008,7 +12208,7 @@ const navigatorGroupEntry = nativeFunctions.find(entry => entry.source.includes(
   let subagentSidebarRow;
   try { subagentSidebarRow = subagentSidebarRowName && readBinding(subagentSidebarRowName); }
   catch { /* Keep a changed native sidebar with its original row. */ }
-  const subagentSidebarSection = nativeFunctions.find(entry => entry.key === subagentSidebarSectionName);
+  const subagentSidebarSection = subagentSidebarSectionName ? findNativeFunction(subagentSidebarSectionName) : undefined;
   if (canWrapFunction(subagentSidebarRow) && sourceOf(subagentSidebarRow).includes('"subagent-expand"') &&
       sourceOf(subagentSidebarRow).includes('" subagent"') && subagentSidebarSection) {
     const React = reactFor(subagentSidebarSection.source);
@@ -9047,7 +12247,7 @@ const navigatorGroupEntry = nativeFunctions.find(entry => entry.source.includes(
   // This classic-global artifact owner distinguishes a deleted-file fallback
   // from an error supplied by its provider before both reach the same viewer.
   // Compile after its menu and nested UI dependencies have been adapted.
-  const artifactFallbackEntry = nativeFunctions.find(entry => entry.source.includes('auxArtifactViewState:') &&
+  const artifactFallbackEntry = byMarker('auxArtifactViewState:').find(entry => entry.source.includes('auxArtifactViewState:') &&
     entry.source.includes('fileStateProvider:') && entry.source.includes('"Artifact not found"'));
   if (artifactFallbackEntry) {
     let localized;
@@ -9063,10 +12263,18 @@ const navigatorGroupEntry = nativeFunctions.find(entry => entry.source.includes(
   // Discovery sources and indexes serve installation only. Lazy formatters read
   // their original function on first use; runtime UI projection keeps its owners.
   for (const entries of [allNativeFunctions,nativeFunctions,nativeComponentFunctions,uiEntries]) {
-    for (const entry of entries) delete entry.source;
+    for (const entry of entries) { delete entry.source; delete entry.isClass; delete entry._idx; }
     entries.length = 0;
   }
   uiEntries = null;
+  bootSourceCache = null;
+  snapshotObjects.length = 0;
+  snapshotObjectsByKey.clear();
+  fnByMarker.clear();
+  allByMarker.clear();
+  nativeFunctionByKey.clear();
+  nativeFunctionByOriginal.clear();
+  reactBindingCache.clear();
   uiBindingCache.clear();
   componentOwners.clear();
   tipElementOwners.clear();
@@ -9078,6 +12286,14 @@ const navigatorGroupEntry = nativeFunctions.find(entry => entry.source.includes(
     get count() { return hooks.filter(hook => hook.owner[hook.key] === hook.wrapper).length; },
     hooks,
     uiKeys,
+    cacheMismatch,
+    discoveredSymbols: {
+      functions: [...discoveredFnKeys],
+      objects: [...discoveredObjKeys],
+      mMap: discoveredMarkerMap,
+      uiMap: discoveredUiMap,
+      lexLinks: discoveredLexLinks,
+    },
     prefixKey: prefixEntry?.key ?? null,
     thinkingKey: transitionEntry?.key ?? null,
     formatterKeys: {path: pathEntry?.key ?? null, running: runningEntry?.key ?? null, group: groupEntry?.key ?? null, shimmer: shimmerEntry?.key ?? null, selector: selectorName ?? null},
@@ -9086,7 +12302,7 @@ const navigatorGroupEntry = nativeFunctions.find(entry => entry.source.includes(
     setStrings(next) { strings = next; }
   };
 });
-  const contextRings = createContextRingController(document, createContextRingView, createChineseTitleController, runtimeOptions);
+  const contextRings = createContextRingController(document, createContextRingView, createChineseTitleController, {...runtimeOptions, deferNativeScan: true});
   let statusFormatters = null;
   const texts = new Map();
   const attributes = new Map();
@@ -9094,31 +12310,78 @@ const navigatorGroupEntry = nativeFunctions.find(entry => entry.source.includes(
   const pendingTexts = new Set();
   const pendingAttributes = new Map();
   const nativeMenuHooks = [];
-  const originalLang = document.documentElement.getAttribute('lang');
+  let originalLang = document.documentElement ? document.documentElement.getAttribute('lang') : null;
+  let langCaptured = Boolean(document.documentElement);
+  let observerConnected = false;
+  let allowedCache = null;
+  let streamAllowedCache = new WeakMap();
   // The PDF SDK renders selectable document text and reader-authored comments
   // as ordinary DOM nodes. Keep those and marker IDs/names verbatim.
   const pdfContent = '.pdf-sdk-root :is([data-testid="pdf-text-layer"],.floating-comment-card,.scrollbar-markers-popover-title,.scrollbar-markers-popover-subtitle[title])';
-  const textExcluded = 'script,style,noscript,pre,code,kbd,samp,svg,canvas,iframe,webview,input,textarea,[contenteditable]:not([contenteditable="false"]),.monaco-editor,.xterm,.cm-editor,[data-ch-keep]';
+  const contentEditable = '[contenteditable]:not([contenteditable="false"])';
+  const outputExcluded = '[data-testid*="terminal-output"],[data-testid*="diff-content"],[data-testid*="file-content"]';
+  const textExcluded = `script,style,noscript,pre,code,kbd,samp,svg,canvas,iframe,webview,input,textarea,${contentEditable},.monaco-editor,.xterm,.cm-editor,[data-ch-keep]`;
   const authored = '[role="article"],[data-testid="user-input-step"],[data-testid="turn-cards-container"],[data-testid="side-question-question"],[data-testid="side-question-answer"],[aria-label="User message"],[aria-label="Agent response"],.leading-relaxed.select-text';
   const named = '[data-testid="conversation-row-sidebar"],[data-testid="project-header"],[data-testid="breadcrumb-segment"],[data-testid="settings-nav-item-Account"],[data-testid="automation-name"],[data-testid="side-question-row"] .agy-hover-label,[data-testid="side-question-tab-header-name"]';
   // These strings belong to the application's progress/transition renderer.
   // Changing them after its width measurements makes the native animation flicker.
   // Its slots are empty-valued spans; named slots also belong to ordinary controls.
-  const liveStatus = '[data-testid="agent-loading"],[data-testid="tool-group-collapsible"],.animate-shimmer-text,span[data-slot=""],[data-slot-in],[data-slot-out],span[class~="!text-clip"]';
-  const hardExcluded = `${liveStatus},${pdfContent},script,style,svg,iframe,webview,pre,code,.monaco-editor,.xterm,.cm-editor,[data-ch-keep],[data-testid="project-header"],[data-testid="breadcrumb-segment"],[data-testid="settings-nav-item-Account"]`;
+  const liveStatus = '[data-testid="agent-loading"],[data-testid="tool-group-collapsible"],.animate-shimmer-text:not([data-testid="idle-status-text"] .animate-shimmer-text),span[data-slot=""],[data-slot-in],[data-slot-out],span[class~="!text-clip"]';
+  const hardExcluded = `${liveStatus},${pdfContent},${outputExcluded},script,style,svg,iframe,webview,pre,code,.monaco-editor,.xterm,.cm-editor,[data-ch-keep],[data-testid="project-header"],[data-testid="breadcrumb-segment"],[data-testid="settings-nav-item-Account"]`;
   const projectPlaceholders = new Set(['No Project','Select Project','Select Workspace','New Workspace']);
   const selectionActionLabel = 'button:is([data-testid="selection-quote-button"],[data-testid="selection-btw-button"]) > span:first-child';
   const sideQuestionPanelLabel = '[data-testid="side-question-question"] > span.shrink-0';
-  const generatedControl = '[data-testid="cleared-step-notice"],[data-testid="worked-for-collapsible"],[data-testid="thinking-collapsible-trigger"],[data-testid="turn-cards-container"] .files-changed-header,[data-testid="side-question-answer"] > span.animate-pulse,[data-testid="side-question-answer"] button[aria-expanded]:is([aria-label="Thinking..."],[aria-label="Thought Process"],[aria-label^="Thought for "]) > span,[data-testid="side-question-followup-thinking"],[data-testid="side-question-waiting-status"] > span,'+sideQuestionPanelLabel+','+selectionActionLabel;
-  const inputStatusControl = 'div.select-none:has(> [data-screenshot-volatile])';
+  const sidebarRowTime = '[data-testid="conversation-row-sidebar"] .agy-row-status > span[data-screenshot-volatile]';
+  const toolPrefixSpan = 'div.flex.flex-row.items-center.gap-1.overflow-hidden.whitespace-nowrap.text-muted-foreground > span.text-muted-foreground:first-child';
+  const toolContentSpan = 'div.flex.flex-row.items-center.gap-1.overflow-hidden.whitespace-nowrap.text-muted-foreground > span.text-muted-foreground:nth-child(2)';
+  const toolPrefixVerbs = {
+    Analyzing:'正在分析', Analyzed:'已分析', Found:'已找到', Finding:'正在查找',
+    Killed:'已终止', Killing:'正在终止', Run:'运行', Running:'正在运行', Ran:'已运行',
+    'Ran in the sandbox':'已在沙箱中运行', 'Running in the sandbox':'正在沙箱中运行', 'Timed out':'已超时',
+    Executing:'正在执行', Executed:'已执行', Generating:'正在生成', Generated:'已生成',
+    Scheduling:'正在计划', Scheduled:'已计划', Fired:'已触发',
+    Rejected:'已拒绝', Canceled:'已取消', Cancelled:'已取消', Interrupted:'已中断',
+    'Granted permission to':'已授权',
+    'Failed to read':'无法读取', 'Failed to edit':'无法编辑', 'Failed to build':'无法构建',
+    'Searching Moma for':'正在 Moma 中搜索', 'Searched Moma for':'已在 Moma 中搜索',
+    Spawning:'正在启动', Spawned:'已启动', Switching:'正在切换', Switched:'已切换',
+    Posting:'正在发布', Posted:'已发布', 'Subscribed to':'已订阅', 'Unsubscribed from':'已取消订阅',
+    Checking:'正在检查', Checked:'已检查',
+    Calling:'正在调用', Called:'已调用', 'Running workflow':'正在运行工作流', 'Ran workflow':'已运行工作流',
+    Searching:'正在搜索', Searched:'已搜索', Reading:'正在读取', Read:'已读取',
+    Editing:'正在编辑', Edited:'已编辑', Viewing:'正在查看', Viewed:'已查看',
+    Listing:'正在列出', Listed:'已列出', Creating:'正在创建', Created:'已创建',
+    Opening:'正在打开', Opened:'已打开', Writing:'正在写入', Written:'已写入', Wrote:'已写入',
+    Deleting:'正在删除', Deleted:'已删除', Errored:'运行出错',
+    Starting:'正在启动', Started:'已启动', Waiting:'等待中', Working:'处理中',
+    Messaging:'正在发消息给', Messaged:'已发消息给', Thinking:'正在思考',
+    Compacting:'正在压缩', Exploring:'正在查看', Explored:'已查看',
+    Building:'正在构建', Built:'已构建', Testing:'正在测试', Tested:'已测试',
+    Asking:'正在询问', Asked:'已询问', Scrolled:'已滚动',
+    Fetching:'正在获取', Fetched:'已获取', Updating:'正在更新', Updated:'已更新',
+    Installing:'正在安装', Installed:'已安装', Uninstalling:'正在卸载', Uninstalled:'已卸载',
+    Enabling:'正在启用', Enabled:'已启用', Disabling:'正在禁用', Disabled:'已禁用',
+    Adding:'正在添加', Added:'已添加', Removing:'正在移除', Removed:'已移除',
+    Stopping:'正在停止', Stopped:'已停止', Pausing:'正在暂停', Paused:'已暂停',
+    Retrying:'正在重试', Retried:'已重试', Invoking:'正在调用', Invoked:'已调用',
+    Forking:'正在创建分支', Forked:'已创建分支', Importing:'正在导入', Imported:'已导入',
+    Exporting:'正在导出', Exported:'已导出', Uploading:'正在上传', Uploaded:'已上传',
+    Downloading:'正在下载', Downloaded:'已下载', Validating:'正在验证', Validated:'已验证',
+    Verifying:'正在校验', Verified:'已校验', Inspecting:'正在检查', Inspected:'已检查',
+    Clicking:'正在点击', Clicked:'已点击', Typing:'正在输入', Typed:'已输入',
+    Navigating:'正在前往', Navigated:'已前往', Capturing:'正在捕获', Captured:'已捕获',
+    Submitting:'正在提交', Submitted:'已提交', Evaluating:'正在执行', Evaluated:'已执行',
+  };
+  const generatedControl = '[data-testid="cleared-step-notice"],[data-testid="worked-for-collapsible"],[data-testid="thinking-collapsible-trigger"],[data-testid="step-plan-chip"],[data-testid="idle-status-text"],[data-testid="progress-updates-collapsible"],[data-testid="user-message-actions"] > span[data-screenshot-volatile],[data-testid="cascade-system-message-toolbar"] > span[data-screenshot-volatile],[data-testid="turn-cards-container"] .files-changed-header,[data-testid="side-question-answer"] > span.animate-pulse,[data-testid="side-question-answer"] button[aria-expanded]:is([aria-label="Thinking..."],[aria-label="Thought Process"],[aria-label^="Thought for "]) > span,[data-testid="side-question-followup-thinking"],[data-testid="side-question-waiting-status"] > span,'+sideQuestionPanelLabel+','+selectionActionLabel;
+  const inputStatusVolatile = 'div.select-none > [data-screenshot-volatile]';
   const permissionScopeLabels = {once:'Allow once',session:'Allow for this session',always:'Always allow',decline:'Decline'};
   // The app also reads aria-label as an operation key (e.g. Cancel on blur).
   // Only translate accessible names on controls with an identified UI label.
   const attrs = ['aria-label', 'title', 'placeholder', 'data-placeholder', 'aria-placeholder', 'alt', 'data-tooltip'];
   const attrSelector = attrs.map(a => `[${a}]`).join(',');
-  const protectedCandidates = `${generatedControl},button,${attrSelector},p,form,${inputStatusControl}`;
+  const protectedCandidates = `${generatedControl},${sidebarRowTime},${toolPrefixSpan},${toolContentSpan},button,${attrSelector},form,${inputStatusVolatile}`;
   const observation = {subtree:true, childList:true, characterData:true, attributes:true, attributeFilter:[...attrs,'data-context-window','data-cascade-id']};
-  const parentMessageButton = el => {const button=el.closest('button');const text=button?.textContent.trim();return Boolean(button && (text==='Message from Parent Agent' || text===strings['Message from Parent Agent']));};
+  const parentMessageButton = el => {const button=el.closest('button,[role="button"]');const text=button?.textContent.trim();return Boolean(button && (/^Message from [\s\S]+$/.test(text) || text===strings['Message from Parent Agent']));};
   const inLiveStatus = node => (node?.nodeType===Node.ELEMENT_NODE ? node : node?.parentElement)?.closest(liveStatus);
 
   function sourceText(node) {
@@ -9126,30 +12389,83 @@ const navigatorGroupEntry = nativeFunctions.find(entry => entry.source.includes(
     return record && node.data === record.translated ? record.original : node.data;
   }
   function isComputerUseControl(el) {
-    const root = el.closest('form')?.parentElement ?? (el.tagName === 'P' ? el.parentElement : null);
-    const prompt = root?.querySelector(':scope > p');
-    if (!prompt || !root.querySelector(':scope > form select#scope')) return false;
-    const text = [...prompt.childNodes].filter(node => node.nodeType === Node.TEXT_NODE).map(sourceText).join('').trim();
-    return computerUseAppName(text) !== null;
+    const form = el.closest('form');
+    const root = form ? form.parentElement : (el.tagName === 'P' ? el.parentElement : null);
+    if (!root) return false;
+    let prompt = null, hasScope = false;
+    for (let child = root.firstChild; child; child = child.nextSibling) {
+      if (child.nodeType !== Node.ELEMENT_NODE) continue;
+      if (!prompt && child.tagName === 'P') prompt = child;
+      if (!hasScope && child.tagName === 'FORM' && child.querySelector('select#scope')) hasScope = true;
+      if (prompt && hasScope) break;
+    }
+    if (!prompt || !hasScope) return false;
+    let text = '';
+    for (let node = prompt.firstChild; node; node = node.nextSibling) {
+      if (node.nodeType === Node.TEXT_NODE) text += sourceText(node);
+    }
+    return computerUseAppName(text.trim()) !== null;
+  }
+  function hasDirectVolatileChild(el) {
+    for (let child = el.firstChild; child; child = child.nextSibling) {
+      if (child.nodeType === Node.ELEMENT_NODE && child.hasAttribute('data-screenshot-volatile')) return true;
+    }
+    return false;
+  }
+  const textBlocked = `${liveStatus},${textExcluded},${pdfContent},${outputExcluded}`;
+  const attrBlocked = `${liveStatus},${pdfContent},${outputExcluded},script,style,svg,iframe,webview,pre,code,.monaco-editor,.xterm,.cm-editor,[data-ch-keep],[data-testid="project-header"],[data-testid="breadcrumb-segment"],[data-testid="settings-nav-item-Account"]`;
+  function hasSiblingForm(el) {
+    const parent = el.parentElement;
+    if (!parent) return false;
+    for (let child = parent.firstChild; child; child = child.nextSibling) {
+      if (child.nodeType === Node.ELEMENT_NODE && child.tagName === 'FORM') return true;
+    }
+    return false;
   }
   function isInputStatus(el) {
-    const status = el.closest(inputStatusControl);
-    return Boolean(status && [...status.childNodes].some(node => node.nodeType === Node.TEXT_NODE && sourceText(node).trim() === 'Waiting for user input'));
+    for (let node = el.closest('div.select-none'); node; node = node.parentElement?.closest('div.select-none')) {
+      if (node.tagName === 'DIV' && hasDirectVolatileChild(node)) {
+        for (let child = node.firstChild; child; child = child.nextSibling) {
+          if (child.nodeType === Node.TEXT_NODE && sourceText(child).trim() === 'Waiting for user input') return true;
+        }
+      }
+    }
+    return false;
   }
   function textAllowed(el) {
-    if (!el || inLiveStatus(el) || el.closest(textExcluded) || el.closest(named) || el.closest(pdfContent)) return false;
-    if (el.closest(authored)) return Boolean(el.closest(generatedControl)) || parentMessageButton(el) || isComputerUseControl(el) || isInputStatus(el);
-    // Tool output, terminal panes and diffs contain user files and commands.
-    if (el.closest('[data-testid*="terminal-output"],[data-testid*="diff-content"],[data-testid*="file-content"]')) return false;
-    return true;
+    if (!el) return false;
+    if (el.closest(textBlocked)) { streamAllowedCache.set(el, false); return false; }
+    if (el.matches(sidebarRowTime)) { streamAllowedCache.set(el, true); return true; }
+    if (el.closest(named)) { streamAllowedCache.set(el, false); return false; }
+    if (!el.closest(authored)) { streamAllowedCache.set(el, true); return true; }
+    if (el.closest(generatedControl) || el.matches(toolPrefixSpan) || el.matches(toolContentSpan)) {
+      streamAllowedCache.set(el, true);
+      return true;
+    }
+    if (parentMessageButton(el) || isComputerUseControl(el) || isInputStatus(el)) return true;
+    if (!el.closest('button,[role="button"],form,div.select-none') && (el.tagName !== 'P' || !hasSiblingForm(el))) {
+      streamAllowedCache.set(el, false);
+    }
+    return false;
+  }
+  function isTextAllowed(el) {
+    if (!el) return false;
+    const persistent = streamAllowedCache.get(el);
+    if (persistent !== undefined) return persistent;
+    if (allowedCache) {
+      const cached = allowedCache.get(el);
+      if (cached !== undefined) return cached;
+      const result = textAllowed(el);
+      allowedCache.set(el, result);
+      return result;
+    }
+    return textAllowed(el);
   }
   function attrAllowed(el, attr) {
-    if (inLiveStatus(el) || el.closest(pdfContent)) return false;
-    if (el.closest('script,style,svg,iframe,webview,pre,code,.monaco-editor,.xterm,.cm-editor,[data-ch-keep]')) return false;
-    if (el.closest('[data-testid="project-header"],[data-testid="breadcrumb-segment"],[data-testid="settings-nav-item-Account"]')) return false;
+    if (el.closest(attrBlocked)) return false;
     if (el.closest('[data-testid="conversation-row-sidebar"]') && el.tagName==='A') return false;
     if (el.closest(authored) && !el.matches('button,[role="button"]')) return false;
-    if (el.closest('[contenteditable]:not([contenteditable="false"])') && !['data-placeholder','aria-placeholder'].includes(attr)) return false;
+    if (el.closest(contentEditable) && attr !== 'data-placeholder' && attr !== 'aria-placeholder') return false;
     if (attr === 'aria-label') {
       const id = ariaControlId(el);
       return fixedAriaControls.has(id) || compoundAriaRules.has(id) || translationIndex.ariaControls.has(id) || Boolean(el.closest('.pdf-sdk-root'));
@@ -9207,6 +12523,7 @@ const navigatorGroupEntry = nativeFunctions.find(entry => entry.source.includes(
     automation-untrusted-warning automation-error cloud-trigger-kebab new-sidecar-name
     new-sidecar-remove-trigger new-sidecar-steps cloud-trigger-renew-all-credentials instance-selector-set-up
     webview-url-bar-downloads conversations-palette-filter-trigger hover-card-status-item-copy model-selector-effort-info
+    project-invites-close
   `.trim().split(/\s+/));
   const fixedAriaScopes = [
     ['.settings-modal-container, .settings-modal-container *', new Set([
@@ -9243,6 +12560,10 @@ const navigatorGroupEntry = nativeFunctions.find(entry => entry.source.includes(
     ['project-selector-trigger', [/^Select project, current: /, (_, value) => translate(value)]],
     ['permissions-selector-trigger', [/^Agent permissions preset(?: selector, current)?: ([^,]+)(?:, ([\s\S]+))?$/, m =>
       `智能体权限预设：${interfaceLabel(m[1])}${m[2] ? '，' + interfaceLabel(m[2]) : ''}`]],
+    ['aux-pane-floating-composer-status', [/^([\s\S]+) — restore split view$/, m =>
+      `${translate(m[1]) ?? interfaceLabel(m[1])} — 恢复分屏视图`]],
+    ['automation-run-now', [/^Run ([\s\S]+) now$/, m => `立即运行 ${m[1]}`]],
+    ['cloud-trigger-run-now', [/^Run ([\s\S]+) now$/, m => `立即运行 ${m[1]}`]],
   ]);
 
   function ariaControlId(el) {
@@ -9268,17 +12589,33 @@ const navigatorGroupEntry = nativeFunctions.find(entry => entry.source.includes(
   function normalizeTranslationKey(value) {
     return value.trim().replace(/\s+/g, ' ').replace(/[‘’]/g, "'").replace(/[“”]/g, '"');
   }
+  var marketplaceRequested = false;
+  function requestMarketplaceIfNeeded() {
+    if (translationIndex?.hasMarketplace || marketplaceRequested) return;
+    const req = globalThis.__aghRequestMarketplace;
+    if (typeof req !== 'function') return;
+    marketplaceRequested = true;
+    try { req(''); } catch { marketplaceRequested = false; }
+  }
   // Compile the desktop display templates when the dictionary changes. Match the
   // original whitespace and interpolate in a single pass so names stay verbatim.
   function setStrings(next) {
     strings = next.strings || next;
     const exact = new Map(), templates = new Map(), ariaControls = new Set();
+    let hasMarketplace = false;
     const escape = part => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const prefixedKeyPattern = /^[a-z0-9_-]+:/;
+    const nonPlainAsciiPattern = /[^\x20-\x7e]/;
     for (const [key, text] of Object.entries(strings)) {
+      if (!hasMarketplace && key.startsWith('marketplace:')) hasMarketplace = true;
       const pdf = key.startsWith('pdf-template:');
       const aria = key.startsWith('aria-template:') ? /^aria-template:([\w,-]+):/.exec(key) : null;
       if (!pdf && !aria && !key.startsWith('desktop-template:')) {
-        exact.set(normalizeTranslationKey(key), text);
+        if (!prefixedKeyPattern.test(key) &&
+            (nonPlainAsciiPattern.test(key) || key.startsWith(' ') || key.endsWith(' ') || key.includes('  '))) {
+          const norm = normalizeTranslationKey(key);
+          if (norm !== key) exact.set(norm, text);
+        }
         continue;
       }
       if (typeof text !== 'string') continue;
@@ -9296,7 +12633,13 @@ const navigatorGroupEntry = nativeFunctions.find(entry => entry.source.includes(
         return '(?<' + name + '>' + value + ')';
       }).join('');
       const lead = /^[A-Za-z]+\b/.exec(parts[0])?.[0] || '';
-      const rule = {pattern:new RegExp('^' + pattern + '$'), text};
+      let hint = '';
+      if (!lead) {
+        for (let i = 0; i < parts.length; i += 2) {
+          if (parts[i].length > hint.length) hint = parts[i];
+        }
+      }
+      const rule = {pattern:new RegExp('^' + pattern + '$'), text, hint};
       const scopes = aria ? aria[1].split(',').map(id => {
         ariaControls.add(id);
         return 'aria:' + id + ':';
@@ -9307,12 +12650,21 @@ const navigatorGroupEntry = nativeFunctions.find(entry => entry.source.includes(
         templates.get(prefix).push(rule);
       }
     }
-    translationIndex = {exact, templates, ariaControls};
+    if (!hasMarketplace) marketplaceRequested = false;
+    translationIndex = {exact, templates, ariaControls, negativeCache: new Set(), hasMarketplace};
+  }
+  function lookupExact(value) {
+    if (typeof value === 'string' && value.startsWith('marketplace:')) requestMarketplaceIfNeeded();
+    if (Object.prototype.hasOwnProperty.call(strings, value)) return strings[value];
+    const norm = normalizeTranslationKey(value);
+    if (norm !== value && Object.prototype.hasOwnProperty.call(strings, norm)) return strings[norm];
+    return translationIndex.exact.get(norm);
   }
   function desktopTemplate(value, scope = '') {
     const first = /^[A-Za-z]+\b/.exec(value)?.[0];
     for (const prefix of first ? [first, ''] : ['']) {
       for (const rule of translationIndex.templates.get(scope + prefix) ?? []) {
+        if (rule.hint && !value.includes(rule.hint)) continue;
         const match = rule.pattern.exec(value);
         if (match) return rule.text.replace(/\{([a-z]+)\}/g, (token, name) => match.groups[name] ?? token);
       }
@@ -9320,11 +12672,41 @@ const navigatorGroupEntry = nativeFunctions.find(entry => entry.source.includes(
     return null;
   }
   function duration(value) {
-    return value.replace(/\b(\d+)\s*(days?|hours?|minutes?|seconds?|d|h|m|s)\b/g, (_,n,unit) => `${n}${({d:'天',day:'天',days:'天',h:'小时',hour:'小时',hours:'小时',m:'分钟',minute:'分钟',minutes:'分钟',s:'秒',second:'秒',seconds:'秒'})[unit]}`).replace(/,\s*|\s+and\s+/g,' ');
+    return value.replace(/\b(\d+)\s*(days?|hours?|minutes?|seconds?|d|h|m|s)\b/g, (_,n,unit) => `${n}${({d:'天',day:'天',days:'天',h:'小时',hour:'小时',hours:'小时',m:'分钟',minute:'分钟',minutes:'分钟',s:'秒',second:'秒',seconds:'秒'})[unit]}`).replace(/,\s*and\s+|,\s*|\s+and\s+/g,' ');
+  }
+  function localizeUpdatedTime(value) {
+    const trimmed = value.trim();
+    const lower = trimmed.toLowerCase();
+    if (lower === 'just now' || lower === 'now') return '刚刚';
+    if (lower === 'today') return '今天';
+    if (lower === 'yesterday') return '昨天';
+    if (lower === 'tomorrow') return '明天';
+    const singleAgo = /^(?:a|an)\s+(second|minute|hour|day|week|month|year)\s+ago$/i.exec(trimmed);
+    if (singleAgo) return `1 ${({second:'秒',minute:'分钟',hour:'小时',day:'天',week:'周',month:'个月',year:'年'})[singleAgo[1].toLowerCase()]}前`;
+    const monthYearAgo = /^(\d+)\s*(mo|months?|y|yrs?|years?)\s+ago$/i.exec(trimmed);
+    if (monthYearAgo) return `${monthYearAgo[1]} ${/^m/i.test(monthYearAgo[2]) ? '个月' : '年'}前`;
+    const relAgo = /^((?:\d+\s*(?:weeks?|days?|hours?|minutes?|seconds?|w|d|h|m|s)(?:,?\s+(?:and\s+)?|\s+)?)+)\s+ago$/i.exec(trimmed);
+    if (relAgo) {
+      const units = {w:'周',week:'周',weeks:'周',d:'天',day:'天',days:'天',h:'小时',hour:'小时',hours:'小时',m:'分钟',minute:'分钟',minutes:'分钟',s:'秒',second:'秒',seconds:'秒'};
+      const body = relAgo[1].trim()
+        .replace(/\b(\d+)\s*(weeks?|days?|hours?|minutes?|seconds?|w|d|h|m|s)\b/gi, (_,n,u) => `${n} ${units[u.toLowerCase()]}`)
+        .replace(/,\s*and\s+|,\s*|\s+and\s+/gi, ' ');
+      return `${body}前`;
+    }
+    const dayTime = /^(today|yesterday|tomorrow)(?:,?\s+(?:at\s+)?)(\d{1,2}:\d{2}(?:\s*[AP]M)?)$/i.exec(trimmed);
+    if (dayTime) return `${({today:'今天',yesterday:'昨天',tomorrow:'明天'})[dayTime[1].toLowerCase()]} ${dayTime[2]}`;
+    const months = ['January','February','March','April','May','June','July','August','September','October','November','December'];
+    const enDate = /^([A-Z][a-z]+)\s+(\d{1,2})(?:,\s*(\d{4}))?(?:\s+(?:at\s+)?(\d{1,2}:\d{2}(?:\s*[AP]M)?))?$/.exec(trimmed);
+    if (enDate) {
+      const month = months.findIndex(name => name === enDate[1] || name.slice(0,3) === enDate[1]);
+      if (month !== -1) return `${enDate[3] ? `${enDate[3]} 年 ` : ''}${month + 1} 月 ${enDate[2]} 日${enDate[4] ? ` ${enDate[4]}` : ''}`;
+    }
+    if (/^\d{4}-\d{2}-\d{2}(?:[ T]\d{2}:\d{2}(?::\d{2})?)?$/.test(trimmed)) return trimmed;
+    if (/^\d{1,2}:\d{2}(?::\d{2})?(?:\s*[AP]M)?$/i.test(trimmed)) return trimmed;
+    return null;
   }
   function interfaceLabel(value) {
-    return Object.prototype.hasOwnProperty.call(strings, value)
-      ? strings[value] : translationIndex.exact.get(normalizeTranslationKey(value)) || value;
+    return lookupExact(value) || value;
   }
   function contextSegmentLabel(value) {
     let match = /^System Prompt: ([\s\S]+)$/.exec(value);
@@ -9340,20 +12722,7 @@ const navigatorGroupEntry = nativeFunctions.find(entry => entry.source.includes(
     if (match) return `第 ${match[2]} 页的${strings['pdf-annotation:' + match[1]] ?? match[1]}批注`;
     return strings['pdf:' + value] ?? desktopTemplate(value, 'pdf:');
   }
-  function translate(raw, scope = '') {
-    const originalValue = raw.trim();
-    const value = originalValue.replace(/\s+/g, ' ');
-    if (!value) return null;
-    // Prefer the original key; normalize quotes only for dictionary lookup so
-    // model names and other dynamic values retain their original punctuation.
-    let translated = scope === 'pdf' ? pdfLabel(originalValue) : null;
-    translated ??= Object.prototype.hasOwnProperty.call(strings, value)
-      ? strings[value] : translationIndex.exact.get(normalizeTranslationKey(value));
-    if (!translated) translated = desktopTemplate(originalValue);
-    const appName = computerUseAppName(originalValue);
-    if (!translated && appName !== null) translated = `是否允许电脑操作功能使用“${appName}”？`;
-    if (!translated) {
-      const dynamic = [
+  const dynamicRules = [
         [/^(Unfold|Fold) lines (\d+)-(\d+)$/, m => `${m[1] === 'Unfold' ? '展开' : '折叠'}第 ${m[2]}–${m[3]} 行`],
         [/^Proceed with implementation plan and (\d+) comments?$/, m => `按实施计划和 ${m[1]} 条批注继续执行`],
         [/^Couldn't load apps: ([\s\S]+)$/, m => `无法加载应用：${m[1]}`],
@@ -9397,9 +12766,9 @@ const navigatorGroupEntry = nativeFunctions.find(entry => entry.source.includes(
         [/^gates ([\s\S]+)$/, m => `控制功能：${m[1]}`],
         [/^Shared with: ([\s\S]+)$/, m => `共用此额度：${m[1]}`],
         [/^Conflicts with "([\s\S]+)" \(press Enter to replace\)$/, m => `与“${m[1]}”冲突（按 Enter 替换）`],
-        [/^Conflict: also assigned to ([\s\S]+)$/, m => `快捷键冲突：也用于 ${m[1]}`],
+        [/^Conflict: also assigned to ([\s\S]+)$/, m => `快捷键冲突：已分配给 ${m[1]}`],
         [/^Failed to write MCP config: ([\s\S]+)$/, m => `写入 MCP 配置失败：${m[1]}`],
-        [/^Error (disconnecting|deleting|restarting|toggling) MCP server: ([\s\S]+)$/, m => `${({disconnecting:'断开',deleting:'删除',restarting:'重启',toggling:'切换'})[m[1]]} MCP 服务器失败：${m[2]}`],
+        [/^Error (disconnecting|deleting|restarting|toggling) MCP server: ([\s\S]+)$/, m => m[1] === 'toggling' ? `更改 MCP 服务器启用状态失败：${m[2]}` : `${({disconnecting:'断开',deleting:'删除',restarting:'重启'})[m[1]]} MCP 服务器失败：${m[2]}`],
         [/^MCP server "([\s\S]+)" does not have a (remote|supported) configuration\.$/, m => `MCP 服务器“${m[1]}”${m[2] === 'remote' ? '没有远程配置' : '的配置不受支持'}。`],
         [/^No installation command found for MCP server "([\s\S]+)"\.$/, m => `未找到 MCP 服务器“${m[1]}”的安装命令。`],
         [/^MCP server "([\s\S]+)" does not have any installation commands\.$/, m => `MCP 服务器“${m[1]}”没有安装命令。`],
@@ -9412,7 +12781,7 @@ const navigatorGroupEntry = nativeFunctions.find(entry => entry.source.includes(
         [/^Can[’']t create this path — “([\s\S]+)” is a file, not a folder\.$/, m => `无法创建此路径：“${m[1]}”是文件，不是文件夹。`],
         [/^Failed to create (project|workspace): ([\s\S]+)$/, m => `创建${m[1] === 'project' ? '项目' : '工作区'}失败：${m[2]}`],
         [/^Comment \(([^\r\n]+)\)$/, m => `评论（${m[1]}）`],
-        [/^(Enabled|Started|Failed to start) "([\s\S]+)"\.$/, m => `${({Enabled:'已启用',Started:'已启动','Failed to start':'启动失败：'})[m[1]]}“${m[2]}”。`],
+        [/^(Enabled|Started|Failed to start) "([\s\S]+)"\.$/, m => m[1] === 'Failed to start' ? `无法启动“${m[2]}”。` : `${m[1] === 'Enabled' ? '已启用' : '已启动'}“${m[2]}”。`],
         [/^Marked (\d+) conversations? as read$/, m => `已将 ${m[1]} 个对话标为已读`],
         [/^Error restarting ([\s\S]+)$/, m => `重启出错：${m[1]}`],
         [/^Unable to search @([^\r\n]+)$/, m => `无法搜索 @${m[1]}`],
@@ -9421,9 +12790,9 @@ const navigatorGroupEntry = nativeFunctions.find(entry => entry.source.includes(
         [/^Can't access "([\s\S]+)"\. macOS privacy settings are blocking Antigravity from this location\. Allow Antigravity in System Settings > Privacy & Security > Files and Folders \(or Full Disk Access\)\.$/, m => `无法访问“${m[1]}”。macOS 隐私设置阻止了 Antigravity 访问此位置。请在“系统设置 > 隐私与安全性 > 文件与文件夹”（或“完全磁盘访问权限”）中允许 Antigravity 访问。`],
         [/^Couldn't (add|remove) (\d+) plugins? from ([\s\S]+)\.$/, m => `从 ${m[3]} ${m[1] === 'add' ? '添加' : '移除'} ${m[2]} 个插件失败。`],
         [/^Search for "([\s\S]+)" in the Marketplace$/, m => `在插件市场搜索“${m[1]}”`],
-        [/^See (more|less) in ([\s\S]+)$/, m => `${m[1] === 'more' ? '查看更多' : '收起'} ${m[2]}`],
-        [/^(\d+) matching bundles?$/, m => `${m[1]} 个匹配的插件组合`],
-        [/^Credentials expire in ([\s\S]+)\. Refresh credentials to keep this automation running$/, m => `凭证将在 ${duration(m[1])}后过期。请刷新凭证，让此自动化继续运行`],
+        [/^See (more|less) in ([\s\S]+)$/, m => m[1] === 'more' ? `在 ${m[2]} 中查看更多` : `在 ${m[2]} 中收起`],
+        [/^(\d+) matching bundles?$/, m => `${m[1]} 个匹配的插件包`],
+        [/^Credentials expire in ([\s\S]+)\. Refresh credentials to keep this automation running$/, m => `凭据将在 ${duration(m[1])} 后过期。请刷新凭据，以保持此自动化正常运行`],
         [/^Managed by the ([\s\S]+) (automation|plugin)$/, m => `由${m[2] === 'automation' ? '自动化' : '插件'} ${m[1]} 管理`],
         [/^Search failed: ([\s\S]+)$/, m => `搜索失败：${m[1]}`],
         [/^Failed to scan skills config file: ([\s\S]+)$/, m => `扫描技能配置文件失败：${m[1]}`],
@@ -9437,6 +12806,24 @@ const navigatorGroupEntry = nativeFunctions.find(entry => entry.source.includes(
         [/^All changes since ([\s\S]+)$/, m => `相对于 ${m[1]} 的全部改动`],
         [/^Agents created by this (automation|scheduled task) run in a dedicated (project|workspace) with its own permissions\. You can change the permissions in the \2 settings page\.$/, m => `由此${m[1] === 'automation' ? '自动化' : '定时任务'}创建的智能体会在专用${m[2] === 'project' ? '项目' : '工作区'}中运行，并使用独立权限。你可以在${m[2] === 'project' ? '项目' : '工作区'}设置页修改权限。`],
         [/^Worked for (\d[\d\w .]*)$/, m => `耗时 ${duration(m[1])}`],
+        [/^(?:Worked for (\d[\d\w .]*) · )?(\d+) updates?$/, m => `${m[1] ? `耗时 ${duration(m[1])} · ` : ''}${m[2]} 条更新`],
+        [/^(\d+)\/(\d+) steps(?: · (\d+) failed)?(?: · (\d+) skipped)?$/, m => [
+          `已完成 ${m[1]}/${m[2]} 步`,
+          m[3] ? `${m[3]} 步失败` : '',
+          m[4] ? `已跳过 ${m[4]} 步` : '',
+        ].filter(Boolean).join(' · ')],
+        [/^(\d+) failed(?: · (\d+) skipped)?$/, m => `${m[1]} 项失败${m[2] ? ` · 已跳过 ${m[2]} 项` : ''}`],
+        [/^(\d+) skipped$/, m => `已跳过 ${m[1]} 项`],
+        [/^Preparing tool calls \((\d+)\)$/, m => `正在准备工具调用（${m[1]}）`],
+        [/^(\d+) (subagents\/tasks|subagents?|tasks?) running(?:, (\d+) blocked)?$/, m => `${m[1]} 个${({subagent:'子智能体',subagents:'子智能体',task:'任务',tasks:'任务','subagents/tasks':'子智能体/任务'})[m[2]]}运行中${m[3] ? `，${m[3]} 项已阻塞` : ''}`],
+        [/^(\d+) subagents? blocked$/, m => `${m[1]} 个子智能体已阻塞`],
+        [/^Waiting for (\d+) timers$/, m => `正在等待 ${m[1]} 个倒计时`],
+        [/^Waiting for timer$/, () => '正在等待倒计时'],
+        [/^Waiting for ([\d.]+)([smhd]) timer$/, m => `正在等待 ${m[1]} ${({s:'秒',m:'分钟',h:'小时',d:'天'})[m[2].toLowerCase()]}倒计时`],
+        [/^Exited with code (\d+)\.?$/, m => `已退出，退出码为 ${m[1]}`],
+        [/^Message from ([\s\S]+)$/, m => `来自 ${m[1] === 'Parent Agent' ? '主智能体' : m[1]} 的消息`],
+        [/^正在思考（(\d+)\s*秒）(…)?$/, m => `正在思考 ${m[1]} 秒${m[2] ?? ''}`],
+        [/^正在使用浏览器 · 正在思考（(\d+)\s*秒）(…)?$/, m => `正在使用浏览器 · 正在思考 ${m[1]} 秒${m[2] ?? ''}`],
         [/^Thought for (\d[\d\w .]*)$/, m => `已思考 ${duration(m[1])}`],
         [/^(\d+) files? changed$/, m => `${m[1]} 个文件已更改`],
         [/^(\d+) Side Questions?$/, m => `${m[1]} 个临时问题`],
@@ -9446,7 +12833,7 @@ const navigatorGroupEntry = nativeFunctions.find(entry => entry.source.includes(
         [/^Select model, current: (.+)$/, m => `选择模型，当前：${m[1]}`],
         [/^Send feedback as (.+)$/, m => `${interfaceLabel('Send feedback as')}${m[1]}`],
         [/^Select project, current: (.+)$/, m => `选择项目，当前：${projectPlaceholders.has(m[1])?(strings[m[1]]||m[1]):m[1]}`],
-        [/^Agent permissions preset selector, current: (.+)$/, m => `选择智能体权限预设，当前：${m[1]}`],
+        [/^Agent permissions preset selector, current: (.+)$/, m => `选择智能体权限预设，当前：${interfaceLabel(m[1])}`],
         [/^(.+?) Sends immediately$/, m => `${m[1]} 立即发送`],
         [/^(.+?) Queues after the turn$/, m => `${m[1]} 排队，当前轮次结束后发送`],
         [/^(.+?) On empty prompt, sends next in queue$/, m => `${m[1]} 输入框为空时，发送下一条排队消息`],
@@ -9460,9 +12847,9 @@ const navigatorGroupEntry = nativeFunctions.find(entry => entry.source.includes(
         [/^You have used some of your 5-hour limit, it will fully refresh in (.+)\.$/, m => `5 小时额度已使用一部分，将在 ${duration(m[1])}后全部恢复。`],
         [/^Open ([\s\S]+) skill$/, m => `打开 ${m[1]} 技能`],
         [/^Source (\d+)$/, m => `来源 ${m[1]}`],
-        [/^(\d+) comments?$/, m => `${m[1]} 条批注`],
+        [/^(\d+) comments?$/, m => `${m[1]} 条评论`],
         [/^(\d+) seconds?$/, m => `${m[1]} 秒`],
-        [/^Select model with ([\s\S]+)$/, m => `使用 ${m[1]} 选择模型`],
+        [/^Select model with ([\s\S]+)$/, m => `按 ${m[1]} 选择模型`],
         [/^Set up ([\s\S]+)$/, m => `配置 ${m[1]}`],
         [/^Review permissions for ([\s\S]+)$/, m => `查看 ${m[1]} 的权限`],
         [/^On top of those defaults, ([\s\S]+) requests the access below\.$/, m => `在默认权限之外，${m[1]} 还请求以下访问权限。`],
@@ -9470,7 +12857,6 @@ const navigatorGroupEntry = nativeFunctions.find(entry => entry.source.includes(
         [/^Configure ([\s\S]+)$/, m => `配置 ${m[1]}`],
         [/^The ([\s\S]+) MCP server requires configuration parameters before it can be started\.$/, m => `启动 ${m[1]} MCP 服务器前需要设置配置参数。`],
         [/^(Restarted|Deleted) "([\s\S]+)"\.$/, m => `已${m[1] === 'Restarted' ? '重启' : '删除'}“${m[2]}”。`],
-        [/^Failed to (update|delete) "([\s\S]+)"$/, m => `${m[1] === 'update' ? '更新' : '删除'}“${m[2]}”失败。`],
         [/^Failed to (update|save|delete) "([\s\S]+)"$/, m => `${({update:'更新',save:'保存',delete:'删除'})[m[1]]}“${m[2]}”失败`],
         [/^No MCP servers found for "([\s\S]*)"$/, m => `未找到与“${m[1]}”匹配的 MCP 服务器`],
         [/^No plugins found for "([\s\S]*)"\.$/, m => `未找到与“${m[1]}”匹配的插件。`],
@@ -9495,9 +12881,9 @@ const navigatorGroupEntry = nativeFunctions.find(entry => entry.source.includes(
         [/^Skip \(esc\), Skip All \(([^\n]+)\)$/, m => `跳过（esc），全部跳过（${m[1]}）`],
         [/^Permission: ([\s\S]+)$/, m => `权限：${m[1]}`],
         [/^([\s\S]+) \(disabled by admin\)$/, m => `${interfaceLabel(m[1])}（管理员已禁用）`],
-        [/^([\s\S]+) \(Experimental\)$/, m => `${m[1]}（实验性）`],
+        [/^([\s\S]+) \(Experimental\)$/, m => `${interfaceLabel(m[1])}（实验性）`],
         [/^Reset (\d+) overrides?$/, m => `重置 ${m[1]} 项覆盖设置`],
-        [/^Available AI Credits: ([\d,.]+)$/, m => `可用 AI 积分：${m[1]}`],
+        [/^Available AI [Cc]redits: ([\d,.]+)$/, m => `可用 AI 点数：${m[1]}`],
         [/^Failed to (delete (?:project|workspace)|save project(?: settings| permissions)?): ([\s\S]+)$/, m => `${({
           'delete project':'删除项目','delete workspace':'删除工作区','save project':'保存项目',
           'save project settings':'保存项目设置','save project permissions':'保存项目权限'
@@ -9546,20 +12932,332 @@ const navigatorGroupEntry = nativeFunctions.find(entry => entry.source.includes(
         [/^All tools in this MCP server \(([\d,]+) tokens\) exceeded the customization budget and were excluded from context\.$/, m => `此 MCP 服务器中的全部工具（${m[1]} Token）超出自定义内容预算，已从上下文中排除。`],
         [/^(\d+) tools? in this MCP server \(([\d,]+) tokens\) exceeded the customization budget and were excluded from context\.$/, m => `此 MCP 服务器中的 ${m[1]} 个工具（${m[2]} Token）超出自定义内容预算，已从上下文中排除。`],
         [/^Exceeded the customization token budget \(([\d,]+) tokens\) and was excluded from context\.$/, m => `超出自定义内容 Token 预算（${m[1]} Token），已从上下文中排除。`],
+        [/^(\d+) computer steps?$/, m => `${m[1]} 个电脑操作步骤`],
+        [/^Showing latest (\d+) computer steps$/, m => `显示最近 ${m[1]} 个电脑操作步骤`],
+        [/^(\d+) new (team )?agents? available$/, m => `有 ${m[1]} 个新的${m[2] ? '团队' : ''}智能体可用`],
+        [/^Added (\d+) team agents? to sidebar$/, m => `已将 ${m[1]} 个团队智能体添加到侧边栏`],
+        [/^Added ([\s\S]+) to sidebar$/, m => `已将 ${m[1]} 添加到侧边栏`],
+        [/^Hidden (\d+) team agents? from sidebar$/, m => `已从侧边栏隐藏 ${m[1]} 个团队智能体`],
+        [/^Hidden ([\s\S]+) from sidebar$/, m => `已从侧边栏隐藏 ${m[1]}`],
+        [/^(Hide|Show) ([\s\S]+) (?:from|in) sidebar$/, m => `${m[1] === 'Hide' ? '从侧边栏隐藏' : '在侧边栏显示'} ${m[2]}`],
+        [/^([\s\S]+) is now the default account$/, m => `${m[1]} 现已设为默认账号`],
+        [/^Couldn't make ([\s\S]+) the default: ([\s\S]+)$/, m => `无法将 ${m[1]} 设为默认账号：${m[2]}`],
+        [/^Make default: ([\s\S]+)$/, m => `设为默认：${m[1]}`],
+        [/^Enter credentials directly in ([\s\S]+), then reply in chat\.$/, m => `请直接在 ${m[1] === 'the app' ? '应用' : m[1]} 中输入凭据，然后在对话中回复。`],
+        [/^Failed to (add server|load MCP servers): ([\s\S]+)$/, m => `${m[1] === 'add server' ? '添加服务器' : '加载 MCP 服务器'}失败：${m[2]}`],
+        [/^Failed to remove ([\s\S]+?): ([\s\S]+)$/, m => `移除 ${m[1]} 失败：${m[2]}`],
+        [/^Failed to start sign-in to ([\s\S]+?): ([\s\S]+)$/, m => `启动 ${m[1]} 登录失败：${m[2]}`],
+        [/^([\s\S]+) file uploads are not currently supported in remote mode$/, m => `远程模式暂不支持上传 ${m[1]} 文件`],
+        [/^No messages in last (\d+) steps, load older, showing (\d+) of (\d+)$/, m => `最近 ${m[1]} 步内没有消息，可加载更早记录（当前显示 ${m[2]}/${m[3]}）`],
+        [/^Agent note: ([\s\S]+)$/, m => `智能体备注：${m[1]}`],
+        [/^Couldn't start the coordinator: ([\s\S]+)$/, m => `无法启动协调员：${m[1]}`],
+        [/^Keyboard input for ([\s\S]+)$/, m => `${m[1]} 的键盘输入`],
+        [/^Added MCP server "([\s\S]+)"\.?$/, m => `已添加 MCP 服务器“${m[1]}”`],
+        [/^Upload all local \((\d+)\)$/, m => `上传全部本地项（${m[1]}）`],
+        [/^Saved Gemini API key ending in ([\s\S]+)$/, m => `已保存尾号为 ${m[1]} 的 Gemini API 密钥`],
+        [/^Until Tomorrow, ([\s\S]+?)\.?$/, m => `直到明天 ${m[1]}`],
+        [/^Until (Mon|Tue|Wed|Thu|Fri|Sat|Sun) ([\s\S]+?)\.?$/, m => `直到${({Mon:'周一',Tue:'周二',Wed:'周三',Thu:'周四',Fri:'周五',Sat:'周六',Sun:'周日'})[m[1]]} ${m[2]}`],
+        [/^Out of quota · resets in (.+)$/, m => `额度已用尽 · ${duration(m[1])}后恢复`],
+        [/^Pages load without iframe restrictions\. Take control at any time to pause the agent, or open a ([\s\S]+) tab when a site needs your personal sign-in or security key\.$/, m => `页面加载不受 iframe 限制。可随时接管以暂停智能体，或在网站需要个人登录或安全密钥时打开${interfaceLabel(m[1])}标签页。`],
+        [/^Imported (\d+) cookies? from (Chrome(?: [\s\S]+)?) and reloaded ([\s\S]+)\.$/, m => `已从 ${m[2]} 导入 ${m[1]} 个 Cookie，并已重新加载 ${m[3]}。`],
+        [/^Imported (\d+) cookies? for (\d+) sites?; couldn't import ([\s\S]+)\.$/, m => `已为 ${m[2]} 个网站导入 ${m[1]} 个 Cookie；无法导入 ${m[3]}。`],
+        [/^Imported (\d+) cookies? for ([\s\S]+?) from (Chrome(?: [\s\S]+)?)\.([\s\S]*)$/, m => `已从 ${m[3]} 为 ${m[2]} 导入 ${m[1]} 个 Cookie。${m[4].trim() ? interfaceLabel(m[4].trim()) : ''}`],
+        [/^No cookies found for ([\s\S]+) in Chrome\.$/, m => `在 Chrome 中未找到 ${m[1]} 的 Cookie。`],
+        [/^Couldn't import cookies for (\d+) sites\. Try again\.$/, m => `无法导入 ${m[1]} 个网站的 Cookie，请重试。`],
+        [/^Couldn't import cookies for ([\s\S]+)\. Try again\.$/, m => `无法导入 ${m[1]} 的 Cookie，请重试。`],
+        [/^Could not import cookies for ([\s\S]+)\.$/, m => `无法导入 ${m[1]} 的 Cookie。`],
+        [/^Import cookies from Chrome \(([\s\S]+)\)$/, m => `从 Chrome 导入 Cookie（${m[1]}）`],
+        [/^Deleted cookies for ([\s\S]+)\.$/, m => `已删除 ${m[1]} 的 Cookie。`],
+        [/^Couldn't delete cookies for ([\s\S]+)\. Try again\.$/, m => `无法删除 ${m[1]} 的 Cookie，请重试。`],
+        [/^(Import|Update|Delete) cookies for ([\s\S]+)$/, m => `${({Import:'导入',Update:'更新',Delete:'删除'})[m[1]]} ${m[2]} 的 Cookie`],
+        [/^(\d+) cookies?$/, m => `${m[1]} 个 Cookie`],
+        [/^No sites match “([\s\S]+)”$/, m => `没有与“${m[1]}”匹配的网站`],
+        [/^Allow stays disabled until ([\s\S]+) verifies this app\. You can wait, retry, or deny\.$/, m => `${m[1] === 'the host' ? '宿主应用' : m[1]}完成验证前，暂不可点击“允许”。你可以等待、重试或拒绝。`],
+        [/^Couldn[’']t verify this app with ([\s\S]+)\. Allow stays disabled — (retry or deny|deny this request)\.$/, m => `无法通过${m[1] === 'the host' ? '宿主应用' : ` ${m[1]} `}验证此应用，暂不可点击“允许”——请${m[2] === 'retry or deny' ? '重试或拒绝' : '拒绝此请求'}。`],
+        [/^Always isn't offered for ([\s\S]+): it can reach your messages, files, or the web\.$/, m => `不对 ${m[1]} 提供“始终允许”：它可以访问你的消息、文件或网页。`],
+        [/^Live browser view unavailable: ([\s\S]+)$/, m => `实时浏览器视图不可用：${interfaceLabel(m[1])}`],
+        [/^Live preview unavailable · ([\s\S]+)$/, m => `实时预览不可用 · ${interfaceLabel(m[1])}`],
+        [/^Live tab of ([\s\S]+)$/, m => `${m[1]} 的实时标签页`],
+        [/^([\s\S]+) · paused$/, m => `${m[1] === 'browser' ? '浏览器' : m[1]} · 已暂停`],
+        [/^([\s\S]+) waits while you use its tab; other agents keep working\. Select Done to hand the tab back\.$/, m => `你使用此标签页期间，${m[1]} 会暂停等待；其他智能体将继续运行。点击“完成”即可将标签页交回智能体。`],
+        [/^([\s\S]+) has stopped; other agents keep working\. The tab is yours until you select Done\.$/, m => `${m[1]} 已停止；其他智能体将继续运行。点击“完成”前此标签页归你控制。`],
+        [/^Show (\d+) more subagents?$/, m => `再显示 ${m[1]} 个子智能体`],
+        [/^Show (\d+) earlier steps$/, m => `显示更早的 ${m[1]} 个步骤`],
+        [/^Showing latest (\d+) browser steps$/, m => `显示最近 ${m[1]} 个浏览器操作步骤`],
+        [/^Waiting for approval to ([\s\S]+)$/, m => {
+          const rest = m[1];
+          const downloadMatch = /^download from(?:: |\s+)([\s\S]+)$/.exec(rest);
+          if (downloadMatch) return `正在等待你批准从 ${downloadMatch[1]} 下载`;
+          if (rest === 'download from') return '正在等待你批准下载';
+          const adminMatch = /^grant administrator access for(?:: |\s+)([\s\S]+)$/.exec(rest);
+          if (adminMatch) return `正在等待你批准为 ${adminMatch[1]} 授予管理员权限`;
+          if (rest === 'grant administrator access for') return '正在等待你批准授予管理员权限';
+          const verbs = [
+            ['run (unsandboxed)', '在沙箱外运行'],
+            ['run', '运行'],
+            ['read', '读取'],
+            ['write', '写入'],
+            ['use', '使用'],
+            ['access', '访问'],
+          ];
+          for (const [en, zh] of verbs) {
+            if (rest === en) return `正在等待你批准${zh}`;
+            if (rest.startsWith(en + ': ')) return `正在等待你批准${zh}：${rest.slice(en.length + 2)}`;
+            if (rest.startsWith(en + ' ')) return `正在等待你批准${zh} ${rest.slice(en.length + 1)}`;
+          }
+          return `正在等待你批准：${rest}`;
+        }],
+        [/^Run failed: ([\s\S]+)$/, m => `运行失败：${m[1]}`],
+        [/^Automation error: ([\s\S]+)$/, m => `自动化错误：${m[1]}`],
+        [/^Back to ([\s\S]+)$/, m => `返回 ${interfaceLabel(m[1])}`],
+        [/^Details for ([\s\S]+)$/, m => `${m[1]} 的详情`],
+        [/^More options for ([\s\S]+)$/, m => `${m[1]} 的更多选项`],
+        [/^Retry loading sign-in for ([\s\S]+)$/, m => `重试加载 ${m[1]} 的登录界面`],
+        [/^Decline invitation to ([\s\S]+)$/, m => `拒绝加入 ${m[1]} 的邀请`],
+        [/^Invited by @([\s\S]+)$/, m => `由 @${m[1]} 邀请`],
+        [/^Delete side question: ([\s\S]+)$/, m => `删除临时问题：${m[1]}`],
+        [/^Secret for a new ([\s\S]+)$/, m => `用于新 ${m[1]} 的密钥`],
+        [/^(New secret|Secret) for ([\s\S]+)$/, m => m[1] === 'New secret' ? `${m[2]} 的新密钥` : `${m[2]} 的密钥`],
+        [/^Environment variable "([\s\S]+)" is reserved by the system and cannot be used\. Choose a different (key|name)\.$/, m => `环境变量“${m[1]}”为系统保留，不能使用。请换一个${m[2] === 'key' ? '键名' : '名称'}。`],
+        [/^Environment variable "([\s\S]+)" is already used by an Environment Variable(?: \("([\s\S]+)"\))? in this scope\. Choose a different name or delete the existing credential\.$/, m => `环境变量“${m[1]}”已被当前作用域中的另一个环境变量${m[2] ? `（“${m[2]}”）` : ''}占用。请换一个名称或删除现有凭据。`],
+        [/^Environment variable "([\s\S]+)" is already used by a Network Secret(?: \("([\s\S]+)"\))? in this scope\. Choose a different key or delete the existing credential\.$/, m => `环境变量“${m[1]}”已被当前作用域中的网络密钥${m[2] ? `（“${m[2]}”）` : ''}占用。请换一个键名或删除现有凭据。`],
+        [/^Environment variable "([\s\S]+)" is already used by (?:"([\s\S]+)"|another credential) in this scope\. Choose a different (key|name) or (replace|update) the existing credential\.$/, m => `环境变量“${m[1]}”已被当前作用域中的${m[2] ? `“${m[2]}”` : '其他凭据'}占用。请换一个${m[3] === 'key' ? '键名' : '名称'}，或${m[4] === 'replace' ? '替换' : '更新'}现有凭据。`],
+        [/^Project ([\s\S]+) already exists for this (combination of folders|folder)\. Would you like to continue using it or make a new one\?$/, m => `此${m[2] === 'folder' ? '文件夹' : '文件夹组合'}已存在项目 ${m[1]}。要继续使用该项目，还是新建一个？`],
+        [/^Failed to save cloud permission settings: ([\s\S]+)$/, m => `保存云端权限设置失败：${m[1]}`],
+        [/^Couldn't load plugin configuration: ([\s\S]+)$/, m => `无法加载插件配置：${m[1]}`],
+        [/^Failed to enable plugin ([\s\S]+)$/, m => `启用插件 ${m[1]} 失败`],
+        [/^([\s\S]+) needs you to sign in before it can be used\.$/, m => `需要先登录 ${m[1]} 才能使用。`],
+        [/^([\s\S]+) needs a few details from you before it can run\.$/, m => `${m[1]} 运行前还需要你补充几项信息。`],
+        [/^Sign in to ([\s\S]+)$/, m => `登录 ${m[1]}`],
+        [/^Signed in: ([\s\S]+)$/, m => `已登录：${m[1]}`],
+        [/^Plugin installed: ([\s\S]+)$/, m => `已安装插件：${m[1]}`],
+        [/^Skill installed: ([\s\S]+)$/, m => `已安装技能：${m[1]}`],
+        [/^Show all \((\d+)\)$/, m => `显示全部（${m[1]}）`],
+        [/^Hide non-admin \((\d+)\)$/, m => `隐藏非管理员项（${m[1]}）`],
+        [/^Reset \((\d+) cleared\)$/, m => `恢复已清除项（${m[1]}）`],
+        [/^Script screenshots \((\d+)\)$/, m => `脚本截图（${m[1]}）`],
+        [/^([\s\S]+), Offline$/, m => `${m[1]}，离线`],
+        [/^([\s\S]+), (Blocked|Disabled|Installed|Installing)$/, m => `${m[1]}，${({Blocked:'已阻止',Disabled:'已禁用',Installed:'已安装',Installing:'正在安装'})[m[2]]}`],
+        [/^Blocked: ([\s\S]+)$/, m => `已阻止：${m[1]}`],
+        [/^Plugins in ([\s\S]+)$/, m => `${m[1]} 中的插件`],
+        [/^Trust folders in ([\s\S]+)\?$/, m => `信任 ${m[1]} 中的文件夹吗？`],
+        [/^Workflow confirmation \(([\s\S]+)\)$/, m => `工作流确认（${m[1]}）`],
+        [/^Workflow app access \(([\s\S]+)\)$/, m => `工作流应用访问（${m[1]}）`],
+        [/^Workflow permission \(([\s\S]+)\):$/, m => `工作流权限（${m[1]}）：`],
+        [/^Use banked reset \((\d+) left\)$/, m => `使用备用重置次数（剩余 ${m[1]} 次）`],
+        [/^(\d+) banked resets? available$/, m => `可用 ${m[1]} 次备用重置`],
+        [/^(\d+) banked resets?$/, m => `${m[1]} 次备用重置`],
+        [/^Your plan: ([\s\S]+)$/, m => `当前套餐：${m[1]}`],
+        [/^When toggled on, ([\s\S]+) will use your AI credits to fulfill model requests once you're out of model quota\. \1 will always use your model quota first before using AI credits\.$/, m => `开启后，当模型额度用尽时，${m[1]} 将使用你的 AI 点数继续响应请求。${m[1]} 始终会优先使用模型额度，再消耗 AI 点数。`],
+        [/^Couldn't (delete|respond to|revert|set permissions for|stop) conversation$/, m => ({delete:'删除对话失败','respond to':'回复对话失败',revert:'回退对话失败','set permissions for':'设置对话权限失败',stop:'停止对话失败'})[m[1]]],
         [/^Resets in (.+)$/, m => `${duration(m[1])}后恢复`],
-        [/^Updated (.+)$/, m => `更新于 ${duration(m[1])}`],
-      ];
-      // Match native templates before normalizing whitespace: names, paths,
-      // errors and command text embedded in them keep their original bytes.
-      for (const [pattern, render] of dynamic) { const m = originalValue.match(pattern); if (m) { translated = render(m); break; } }
-      if (!translated && scope === 'fork-title') {
-        const match = /^Open ([\s\S]+)$/.exec(originalValue);
-        if (match) translated = `打开 ${match[1]}`;
+        [/^Updated (.+)$/, m => {
+          const time = localizeUpdatedTime(m[1]);
+          if (!time) return null;
+          return /^(?:刚刚|今天|昨天|明天)$/.test(time) ? `更新于${time}` : `更新于 ${time}`;
+        }],
+  ];
+  const dynamicWordBuckets = new Map();
+  const dynamicDigitRules = [];
+  const dynamicPlusRules = [];
+  const dynamicQuoteRules = [];
+  const dynamicChineseRules = [];
+  const dynamicWildcardRules = [];
+  function extractDynamicHint(src) {
+    let best = '', cur = '', depthParen = 0, inClass = false;
+    for (let i = 0; i < src.length; i++) {
+      const ch = src[i];
+      if (inClass) {
+        if (ch === '\\') { i++; continue; }
+        if (ch === ']') inClass = false;
+        continue;
       }
-      if (!translated && scope === 'trigger-field-placeholder') {
-        const match = /^Enter ([\s\S]+)\.\.\.$/.exec(originalValue);
-        if (match) translated = `输入 ${interfaceLabel(match[1])}…`;
+      if (ch === '\\') {
+        const next = src[i + 1];
+        if (depthParen === 0 && next && !/[dDsSwWbBk0-9xu]/.test(next)) {
+          const literal = next === 'n' ? '\n' : next === 'r' ? '\r' : next === 't' ? '\t' : next;
+          const after = src[i + 2];
+          if (after === '?' || after === '*' || (after === '{' && src[i + 3] === '0')) {
+            if (cur.length > best.length) best = cur;
+            cur = '';
+          } else {
+            cur += literal;
+          }
+        } else {
+          if (cur.length > best.length) best = cur;
+          cur = '';
+        }
+        i++;
+        continue;
       }
+      if (ch === '[') {
+        if (cur.length > best.length) best = cur;
+        cur = '';
+        inClass = true;
+        continue;
+      }
+      if (ch === '(') {
+        if (cur.length > best.length) best = cur;
+        cur = '';
+        depthParen++;
+        continue;
+      }
+      if (ch === ')') {
+        if (depthParen > 0) depthParen--;
+        continue;
+      }
+      if (depthParen > 0) continue;
+      if (ch === '|') return '';
+      if (ch === '^' || ch === '$' || ch === '.' || ch === '*' || ch === '+' || ch === '?') {
+        if (cur.length > best.length) best = cur;
+        cur = '';
+        continue;
+      }
+      if (ch === '{') {
+        if (cur.length > best.length) best = cur;
+        cur = '';
+        const close = src.indexOf('}', i + 1);
+        if (close !== -1) i = close;
+        continue;
+      }
+      const after = src[i + 1];
+      if (after === '?' || after === '*' || (after === '{' && src[i + 2] === '0')) {
+        if (cur.length > best.length) best = cur;
+        cur = '';
+        continue;
+      }
+      cur += ch;
+    }
+    if (cur.length > best.length) best = cur;
+    return best;
+  }
+  function addWordBucketRule(word, entry) {
+    let list = dynamicWordBuckets.get(word);
+    if (!list) { list = []; dynamicWordBuckets.set(word, list); }
+    list.push(entry);
+  }
+  for (let idx = 0; idx < dynamicRules.length; idx++) {
+    const [pattern, render] = dynamicRules[idx];
+    const src = pattern.source;
+    const entry = {idx, pattern, render, hint: ''};
+    if (/^\^[\u4e00-\u9fff]/.test(src)) {
+      dynamicChineseRules.push(entry);
+    } else if (src.startsWith('^\\+')) {
+      dynamicPlusRules.push(entry);
+    } else if (src.startsWith('^“')) {
+      dynamicQuoteRules.push(entry);
+    } else if (/^\^\(?\\d|^\^\(\[\\d/.test(src)) {
+      dynamicDigitRules.push(entry);
+    } else if (src.startsWith('^(?:Worked for ')) {
+      addWordBucketRule('Worked', entry);
+      dynamicDigitRules.push(entry);
+    } else {
+      const leadWord = /^\^([A-Za-z]+)(?:[^A-Za-z?*+{]|$)/.exec(src);
+      if (leadWord) {
+        addWordBucketRule(leadWord[1], entry);
+      } else {
+        const alt = /^\^\((?:\?:)?([^()]+)\)/.exec(src);
+        const branches = alt ? alt[1].split('|') : null;
+        if (branches && branches.length > 1 && branches.every(b => /^([A-Za-z]+)(?:[^A-Za-z?*+{]|$)/.test(b))) {
+          const words = new Set(branches.map(b => /^[A-Za-z]+/.exec(b)[0]));
+          for (const word of words) addWordBucketRule(word, entry);
+        } else {
+          entry.hint = extractDynamicHint(src);
+          dynamicWildcardRules.push(entry);
+        }
+      }
+    }
+  }
+  const hasCjkPattern = /[\u4e00-\u9fff]/;
+  const hasLetterOrCjkPattern = /[A-Za-z\u4e00-\u9fff]/;
+  const leadingAsciiWordPattern = /^[A-Za-z]+/;
+  const MAX_NEGATIVE_CACHE = 512;
+  function matchDynamic(originalValue) {
+    let bestIdx = Infinity, bestMatch = null, bestRender = null;
+    const ch = originalValue.charCodeAt(0);
+    let bucket = null;
+    if (ch >= 48 && ch <= 57) {
+      bucket = dynamicDigitRules;
+    } else if ((ch >= 65 && ch <= 90) || (ch >= 97 && ch <= 122)) {
+      const firstWord = leadingAsciiWordPattern.exec(originalValue)[0];
+      bucket = dynamicWordBuckets.get(firstWord);
+    } else if (ch === 43) {
+      bucket = dynamicPlusRules;
+    } else if (ch === 8220) {
+      bucket = dynamicQuoteRules;
+    }
+    if (bucket) {
+      for (let i = 0; i < bucket.length; i++) {
+        const rule = bucket[i];
+        const m = originalValue.match(rule.pattern);
+        if (m) { bestIdx = rule.idx; bestMatch = m; bestRender = rule.render; break; }
+      }
+    }
+    for (let i = 0; i < dynamicWildcardRules.length; i++) {
+      const rule = dynamicWildcardRules[i];
+      if (rule.idx >= bestIdx) break;
+      if (rule.hint && !originalValue.includes(rule.hint)) continue;
+      const m = originalValue.match(rule.pattern);
+      if (m) { bestIdx = rule.idx; bestMatch = m; bestRender = rule.render; break; }
+    }
+    return bestMatch ? bestRender(bestMatch) : null;
+  }
+  function rememberNegative(cache, key) {
+    if (cache.size >= MAX_NEGATIVE_CACHE) {
+      const oldest = cache.values().next().value;
+      cache.delete(oldest);
+    }
+    cache.add(key);
+  }
+  function translate(raw, scope = '') {
+    const originalValue = raw.trim();
+    if (!originalValue) return null;
+    const value = originalValue.replace(/\s+/g, ' ');
+    // Prefer the original key; normalize quotes only for dictionary lookup so
+    // model names and other dynamic values retain their original punctuation.
+    let translated = scope === 'pdf' ? pdfLabel(originalValue) : null;
+    translated ??= lookupExact(value);
+    if (!translated) {
+      const negCache = translationIndex.negativeCache;
+      const negKey = scope ? `${scope}\0${originalValue}` : originalValue;
+      if (negCache.has(negKey)) return null;
+      if (originalValue.length > 400 || !hasLetterOrCjkPattern.test(originalValue)) {
+        rememberNegative(negCache, negKey);
+        return null;
+      }
+      if (hasCjkPattern.test(originalValue)) {
+        if (originalValue.startsWith('正在思考') || originalValue.startsWith('正在使用浏览器')) {
+          for (let i = 0; i < dynamicChineseRules.length; i++) {
+            const m = originalValue.match(dynamicChineseRules[i].pattern);
+            if (m) { translated = dynamicChineseRules[i].render(m); break; }
+          }
+        } else if (scope === 'fork-title') {
+          const match = /^Open ([\s\S]+)$/.exec(originalValue);
+          if (match) translated = `打开 ${match[1]}`;
+        } else if (scope === 'trigger-field-placeholder') {
+          const match = /^Enter ([\s\S]+)\.\.\.$/.exec(originalValue);
+          if (match) translated = `输入 ${interfaceLabel(match[1])}…`;
+        } else {
+          rememberNegative(negCache, negKey);
+          return null;
+        }
+      } else {
+        translated = desktopTemplate(originalValue);
+        if (!translated) {
+          const appName = computerUseAppName(originalValue);
+          if (appName !== null) translated = `是否允许电脑操作功能使用“${appName}”？`;
+        }
+        if (!translated) translated = matchDynamic(originalValue);
+        if (!translated && scope === 'fork-title') {
+          const match = /^Open ([\s\S]+)$/.exec(originalValue);
+          if (match) translated = `打开 ${match[1]}`;
+        }
+        if (!translated && scope === 'trigger-field-placeholder') {
+          const match = /^Enter ([\s\S]+)\.\.\.$/.exec(originalValue);
+          if (match) translated = `输入 ${interfaceLabel(match[1])}…`;
+        }
+      }
+      if (!translated) rememberNegative(negCache, negKey);
     }
     return translated && translated !== value ? raw.slice(0, raw.indexOf(originalValue)) + translated + raw.slice(raw.indexOf(originalValue) + originalValue.length) : null;
   }
@@ -9590,7 +13288,8 @@ const navigatorGroupEntry = nativeFunctions.find(entry => entry.source.includes(
     prototype[key] = serializeModes;
     nativeMenuHooks.push({owner:prototype, key, original, wrapper:serializeModes, kind:'terminal-snapshot'});
   }
-  function installNativeMenuHooks() {
+  function installNativeMenuHooks(windowSnapshot) {
+    const discovered = [];
     // JavaScript confirmation dialogs never enter the page DOM. Reuse the same
     // dictionary and preserve the native call, decision and uninstall behavior.
     const confirmation = window.confirm;
@@ -9604,25 +13303,24 @@ const navigatorGroupEntry = nativeFunctions.find(entry => entry.source.includes(
     }
     // Find the UI's native-menu dispatch boundary by behavior, not its minified name.
     // Keep IDs, callbacks and menu actions intact; only clone and translate labels.
-    for(const key of Object.getOwnPropertyNames(window)) {
-      const descriptor=Object.getOwnPropertyDescriptor(window,key);
-      if(!descriptor?.writable || typeof descriptor.value!=='function')continue;
-      const original=descriptor.value;
+    const defaultText='Guide me through creating an automated task';
+    const defaultPrompt=`[/automation](slashCommand;automation) ${defaultText}`;
+    const inspectFunction = (key, original, cachedSource) => {
       if (typeof original.prototype?._serializeModes === 'function' &&
           typeof original.prototype._serializeBufferByRange === 'function') {
         preserveTerminalMouseEncoding(original.prototype);
-        continue;
+        discovered.push(key);
+        return;
       }
-      const source=Function.prototype.toString.call(original);
+      const source = cachedSource ?? Function.prototype.toString.call(original);
       if(source.includes('window.electronNative') && /\.showContextMenu(?:\?\.)?\(/.test(source)) {
         const wrapper=function(items,...args){return original.call(this,translatedMenu(items),...args);};
         window[key]=wrapper;
         nativeMenuHooks.push({key,original,wrapper,kind:'menu'});
+        discovered.push(key);
       }
       // Translate the application's built-in automation template before it becomes
       // an editor draft. The exact default is the boundary: arbitrary input is untouched.
-      const defaultText='Guide me through creating an automated task';
-      const defaultPrompt=`[/automation](slashCommand;automation) ${defaultText}`;
       if(source.includes(defaultPrompt) && source.includes('useCallback')) {
         const parseCall=source.match(/=>\{var\s+[\w$]+=([\w$]+)\([\w$]+\);/);
         const parserKey=parseCall?.[1];
@@ -9636,16 +13334,71 @@ const navigatorGroupEntry = nativeFunctions.find(entry => entry.source.includes(
           };
           window[parserKey]=wrapper;
           nativeMenuHooks.push({key:parserKey,original:parser,wrapper,kind:'default-prompt'});
+          discovered.push(key);
         }
       }
+    };
+    if (windowSnapshot?.functions) {
+      for (const entry of windowSnapshot.functions) {
+        if (entry.writable) inspectFunction(entry.key, entry.original, entry.source);
+      }
+    } else {
+      for(const key of Object.getOwnPropertyNames(window)) {
+        const descriptor=Object.getOwnPropertyDescriptor(window,key);
+        if(!descriptor?.writable || typeof descriptor.value!=='function')continue;
+        inspectFunction(key, descriptor.value, null);
+      }
     }
+    return discovered;
   }
-  function patchText(node) {
-    if (!textAllowed(node.parentElement)) return;
-    if(node.parentElement.closest('[data-testid="project-selector-trigger"]') && !projectPlaceholders.has(node.data.trim())) return;
+  function patchText(node, skipAllowed = false) {
+    const el = node.parentElement;
+    if (!el || (!skipAllowed && !isTextAllowed(el))) return;
+    if(el.closest('[data-testid="project-selector-trigger"]') && !projectPlaceholders.has(node.data.trim())) return;
     const previous = texts.get(node);
     if (previous && node.data === previous.translated) return;
-    const el = node.parentElement;
+    if (el.matches(sidebarRowTime)) {
+      const trimmed = node.data.trim();
+      let compact = null;
+      if (trimmed === 'now') compact = '刚刚';
+      else {
+        const m = /^(\d+)(m|h|d|w|mo|y)$/.exec(trimmed);
+        if (m) compact = `${m[1]}${({m:'分钟',h:'小时',d:'天',w:'周',mo:'个月',y:'年'})[m[2]]}`;
+      }
+      if (!compact) { texts.delete(node); return; }
+      const translated = node.data.replace(trimmed, compact);
+      texts.set(node, {original:node.data, translated});
+      node.data = translated;
+      return;
+    }
+    if (el.matches(toolPrefixSpan)) {
+      const trimmed = node.data.trim();
+      const verb = Object.prototype.hasOwnProperty.call(toolPrefixVerbs, trimmed) ? toolPrefixVerbs[trimmed] : null;
+      if (!verb) { texts.delete(node); return; }
+      const translated = node.data.replace(trimmed, verb);
+      texts.set(node, {original:node.data, translated});
+      node.data = translated;
+      return;
+    }
+    if (el.matches(toolContentSpan)) {
+      const trimmed = node.data.trim();
+      const m = /^(\d+) (subagents?|tasks?|files?|results?|matches|items?|commands?|lines?|steps?)$/.exec(trimmed);
+      if (m) {
+        const unit = {subagent:'个子智能体',subagents:'个子智能体',task:'个任务',tasks:'个任务',file:'个文件',files:'个文件',result:'条结果',results:'条结果',matches:'处匹配',item:'项',items:'项',command:'条命令',commands:'条命令',line:'行',lines:'行',step:'步',steps:'步'}[m[2]];
+        const translated = node.data.replace(trimmed, `${m[1]} ${unit}`);
+        texts.set(node, {original:node.data, translated});
+        node.data = translated;
+        return;
+      }
+      if (/^for\s+\S/.test(trimmed) && /^(?:正在搜索|已搜索|正在查找|已找到)$/.test(el.previousElementSibling?.textContent?.trim() || '')) {
+        const translated = node.data.replace(trimmed, trimmed.replace(/^for\s+/, ''));
+        texts.set(node, {original:node.data, translated});
+        node.data = translated;
+        return;
+      }
+      texts.delete(node);
+      return;
+    }
     let label = node.data;
     if (el.tagName === 'OPTION' && isComputerUseControl(el)) label = permissionScopeLabels[el.value] ?? label;
     if (label === 'Side Question' && el.matches(selectionActionLabel+','+sideQuestionPanelLabel)) label = 'side-question:default-title';
@@ -9672,7 +13425,7 @@ const navigatorGroupEntry = nativeFunctions.find(entry => entry.source.includes(
       if (record?.get(attr)?.translated === current) continue;
       let scope;
       if (attr === 'placeholder' && el.matches('input[data-testid^="trigger-field-"]')) scope = 'trigger-field-placeholder';
-      if (attr === 'title' && el.matches('button')) {
+      if (attr === 'title' && current.trimStart().startsWith('Open ') && el.matches('button')) {
         for (let parent = el.parentElement; parent; parent = parent.parentElement) {
           const title = attributes.get(parent)?.get('title')?.original ?? parent.getAttribute('title');
           if (parent.tagName === 'DIV' && title === 'Open side-by-side view') { scope = 'fork-title'; break; }
@@ -9703,20 +13456,33 @@ const navigatorGroupEntry = nativeFunctions.find(entry => entry.source.includes(
   // rather than querying all descendants again for every blocked ancestor.
   function protectedTargets(root) {
     const roots=new Set(), elements=new Set();
+    const consider = el => {
+      if (!el || el.closest(hardExcluded)) return;
+      if (isTextAllowed(el)) roots.add(el);
+      else if (attrs.some(attr => el.hasAttribute(attr) && attrAllowed(el, attr))) elements.add(el);
+    };
     for(const el of [root,...root.querySelectorAll(protectedCandidates)]) {
       if(el.closest(hardExcluded))continue;
-      if(textAllowed(el))roots.add(el);
+      if (el.tagName === 'FORM' && el.querySelector('select#scope') && el.parentElement) {
+        for (let child = el.parentElement.firstChild; child; child = child.nextSibling) {
+          if (child.nodeType === Node.ELEMENT_NODE && child.tagName === 'P') consider(child);
+        }
+      }
+      if (el.hasAttribute('data-screenshot-volatile') && el.parentElement?.matches('div.select-none')) {
+        consider(el.parentElement);
+      }
+      if(isTextAllowed(el))roots.add(el);
       else if(attrs.some(attr=>el.hasAttribute(attr)&&attrAllowed(el,attr)))elements.add(el);
     }
     return {roots:new Set(outerRoots(roots)),elements};
   }
   function queueSubtree(node) {
     if(!node.isConnected)return;
-    if(node.nodeType===Node.TEXT_NODE){if(textAllowed(node.parentElement))pendingTexts.add(node);return;}
+    if(node.nodeType===Node.TEXT_NODE){if(isTextAllowed(node.parentElement))pendingTexts.add(node);return;}
     if(node.nodeType!==Node.ELEMENT_NODE || node.closest(hardExcluded))return;
     // Plain streamed leaf content has no UI islands to discover. Attributes on
     // inputs or protected buttons still use their own, smaller update queue.
-    if(!node.firstElementChild && !textAllowed(node)) {
+    if(!node.firstElementChild && !isTextAllowed(node)) {
       for(const attr of attrs)if(node.hasAttribute(attr))queueAttribute(node,attr);
       return;
     }
@@ -9730,13 +13496,22 @@ const navigatorGroupEntry = nativeFunctions.find(entry => entry.source.includes(
       if(node.nodeType===Node.ELEMENT_NODE) {
         if(node.matches(contextRings.selector))contextRings.discover(node);
         if(node.matches(hardExcluded))descend=false;
-        else if(!textAllowed(node)) {
-          const targets=protectedTargets(node);
-          for(const candidate of targets.roots)scan(candidate);
-          for(const el of targets.elements)if(!covered(el,targets.roots))patchAttributes(el);
+        else if(!isTextAllowed(node)) {
+          if (node.matches(contentEditable)) {
+            patchAttributes(node, ['data-placeholder', 'aria-placeholder']);
+            for (let child = node.firstChild; child; child = child.nextSibling) {
+              if (child.nodeType === Node.ELEMENT_NODE && (child.hasAttribute('data-placeholder') || child.hasAttribute('aria-placeholder'))) {
+                patchAttributes(child, ['data-placeholder', 'aria-placeholder']);
+              }
+            }
+          } else {
+            const targets=protectedTargets(node);
+            for(const candidate of targets.roots)scan(candidate);
+            for(const el of targets.elements)if(!covered(el,targets.roots))patchAttributes(el);
+          }
           descend=false;
         } else patchAttributes(node);
-      } else if(node.nodeType===Node.TEXT_NODE)patchText(node);
+      } else if(node.nodeType===Node.TEXT_NODE)patchText(node, node !== root);
       if(descend && node.firstChild){node=node.firstChild;continue;}
       while(node!==root && !node.nextSibling)node=node.parentNode;
       node=node===root?null:node.nextSibling;
@@ -9756,36 +13531,99 @@ const navigatorGroupEntry = nativeFunctions.find(entry => entry.source.includes(
   function flush() {
     if(stopped) return;
     flushTask=null;
-    // Other microtasks may have committed UI since our observer callback.
-    // Preserve those records before disconnect() clears the observer queue.
-    enqueueMutations(observer.takeRecords());
-    observer.disconnect();
+    const ownCache = !allowedCache;
+    if (ownCache) allowedCache = new WeakMap();
     try {
-      const candidates=new Set();
-      // Merge the raw additions before discovering protected UI islands too.
-      for(const root of outerRoots(pendingRoots)) {
-        if(root.closest(hardExcluded))continue;
-        if(textAllowed(root)){candidates.add(root);continue;}
-        const targets=protectedTargets(root);
-        for(const candidate of targets.roots)candidates.add(candidate);
-        for(const el of targets.elements)if(!covered(el,targets.roots))for(const attr of attrs)if(el.hasAttribute(attr))queueAttribute(el,attr);
+      // Other microtasks may have committed UI since our observer callback.
+      // Preserve those records before processing pending updates.
+      if (observerConnected) enqueueMutations(observer.takeRecords());
+      if (!pendingRoots.size && !pendingTexts.size && !pendingAttributes.size) {
+        if (!observerConnected && document.documentElement) {
+          observer.observe(document.documentElement, observation);
+          observerConnected = true;
+        }
+        return;
       }
-      const roots=new Set(outerRoots(candidates));
-      for(const root of roots)scan(root);
-      for(const node of pendingTexts)if(node.isConnected && !covered(node,roots))patchText(node);
-      for(const [el,names] of pendingAttributes)if(el.isConnected && !covered(el,roots))patchAttributes(el,names);
-      if(roots.size || pendingTexts.size || pendingAttributes.size)batches++;
-      clearPending();
-    } finally { if(!stopped) observer.observe(document.documentElement, observation); }
+      const isSmallIncremental = observerConnected &&
+        !pendingRoots.has(document.body) &&
+        pendingRoots.size <= 8 && pendingTexts.size <= 32 && pendingAttributes.size <= 32;
+      if (!isSmallIncremental && observerConnected) {
+        observer.disconnect();
+        observerConnected = false;
+      }
+      try {
+        const candidates=new Set();
+        // Merge the raw additions before discovering protected UI islands too.
+        for(const root of outerRoots(pendingRoots)) {
+          if(root.closest(hardExcluded))continue;
+          if(isTextAllowed(root)){candidates.add(root);continue;}
+          if (root.matches(contentEditable)) {
+            patchAttributes(root, ['data-placeholder', 'aria-placeholder']);
+            continue;
+          }
+          const targets=protectedTargets(root);
+          for(const candidate of targets.roots)candidates.add(candidate);
+          for(const el of targets.elements)if(!covered(el,targets.roots))for(const attr of attrs)if(el.hasAttribute(attr))queueAttribute(el,attr);
+        }
+        const roots=new Set(outerRoots(candidates));
+        for(const root of roots)scan(root);
+        for(const node of pendingTexts)if(node.isConnected && !covered(node,roots))patchText(node);
+        for(const [el,names] of pendingAttributes)if(el.isConnected && !covered(el,roots))patchAttributes(el,names);
+        if(roots.size || pendingTexts.size || pendingAttributes.size)batches++;
+        clearPending();
+        if (isSmallIncremental) observer.takeRecords();
+      } finally {
+        if(!stopped && !observerConnected && document.documentElement) {
+          observer.observe(document.documentElement, observation);
+          observerConnected = true;
+        }
+      }
+    } finally {
+      if (ownCache) allowedCache = null;
+    }
   }
   function enqueueMutations(mutations) {
+    if (!mutations.length) return;
     contextRings.mutations(mutations);
-    for(const m of mutations) {
-      if(m.type==='childList' && m.removedNodes.length)scheduleCleanup();
-      if (inLiveStatus(m.target)) continue;
-      if(m.type==='characterData'){if(textAllowed(m.target.parentElement))pendingTexts.add(m.target);}
-      else if(m.type==='attributes'){if(attrs.includes(m.attributeName))queueAttribute(m.target,m.attributeName);}
-      else if(!m.target.closest?.(hardExcluded))for(const n of m.addedNodes)queueSubtree(n);
+    let structural = false;
+    for (let i = 0; i < mutations.length; i++) {
+      if (mutations[i].type !== 'characterData') { structural = true; break; }
+    }
+    if (structural) streamAllowedCache = new WeakMap();
+    const ownCache = structural && !allowedCache;
+    if (ownCache) allowedCache = new WeakMap();
+    try {
+      for(const m of mutations) {
+        const target = m.target;
+        if(m.type==='characterData'){
+          const parent = target.parentElement;
+          if(parent && isTextAllowed(parent)) pendingTexts.add(target);
+          continue;
+        }
+        if (inLiveStatus(target)) continue;
+        if(m.type==='attributes'){
+          if(attrs.includes(m.attributeName)) {
+            if (m.attributeName !== 'data-placeholder' && m.attributeName !== 'aria-placeholder' && target.closest?.(contentEditable)) continue;
+            queueAttribute(target,m.attributeName);
+          }
+        }
+        else if(!target.closest?.(hardExcluded)) {
+          const inEditable = Boolean(target.closest?.(contentEditable));
+          if (!inEditable && m.removedNodes.length) scheduleCleanup();
+          if (inEditable) {
+            for (const n of m.addedNodes) {
+              if (n.nodeType === Node.ELEMENT_NODE) {
+                if (n.hasAttribute('data-placeholder')) queueAttribute(n, 'data-placeholder');
+                if (n.hasAttribute('aria-placeholder')) queueAttribute(n, 'aria-placeholder');
+              }
+            }
+          } else {
+            for(const n of m.addedNodes)queueSubtree(n);
+          }
+        }
+      }
+    } finally {
+      if (ownCache) allowedCache = null;
     }
   }
   const observer=new MutationObserver(mutations=>{
@@ -9798,13 +13636,22 @@ const navigatorGroupEntry = nativeFunctions.find(entry => entry.source.includes(
       queueMicrotask(task);
     }
   });
+  let bootListening = false;
+  function cleanupBoot() {
+    if (bootListening && typeof document.removeEventListener === 'function') {
+      document.removeEventListener('DOMContentLoaded', start);
+      bootListening = false;
+    }
+  }
   function restore() {
+    cleanupBoot();
     observer.disconnect();
+    observerConnected = false;
     if(cleanupTimer!==null)clearTimeout(cleanupTimer);
     cleanupTimer=null;
     for(const [node,record] of texts) if(node.isConnected && node.data===record.translated) node.data=record.original;
     for(const [el,record] of attributes) if(el.isConnected) for(const [attr,value] of record) if(el.getAttribute(attr)===value.translated) el.setAttribute(attr,value.original);
-    texts.clear();attributes.clear();
+    texts.clear();attributes.clear();streamAllowedCache = new WeakMap();
   }
   function collectUnknown() {
     const unknown=new Set();
@@ -9822,24 +13669,527 @@ const navigatorGroupEntry = nativeFunctions.find(entry => entry.source.includes(
     }
     return [...unknown].sort();
   }
+  const i18nPlaceholderPatternCache = new WeakMap();
+  function getI18nPlaceholderPattern(placeholders) {
+    let cached = i18nPlaceholderPatternCache.get(placeholders);
+    if (cached !== undefined) return cached;
+    const unique = [...new Set(Object.keys(placeholders).map(k => k.toLowerCase()).filter(Boolean))]
+      .sort((a, b) => b.length - a.length);
+    if (unique.length === 0) {
+      cached = null;
+    } else {
+      const escaped = unique.map(name => name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|');
+      cached = new RegExp(`\\$(?:\\$|(${escaped})\\$|(\\d+))`, 'gi');
+    }
+    i18nPlaceholderPatternCache.set(placeholders, cached);
+    return cached;
+  }
+  function formatI18nEntry(entry, substitutions, options) {
+    if (!entry || typeof entry.message !== 'string') return '';
+    const raw = options?.escapeLt ? entry.message.replace(/</g, '&lt;') : entry.message;
+    if (!raw.includes('$')) return raw;
+    const values = Array.isArray(substitutions) ? substitutions
+      : substitutions !== undefined && substitutions !== null ? [substitutions] : [];
+    const stringify = v => v === undefined || v === null ? '' : String(v);
+    const placeholders = entry.placeholders && typeof entry.placeholders === 'object' ? entry.placeholders : null;
+    const pattern = placeholders ? getI18nPlaceholderPattern(placeholders) : null;
+    if (!pattern) {
+      return raw.replace(/\$(\$|(\d+))/g, (_, token, num) => {
+        if (token === '$') return '$';
+        const index = Number(num) - 1;
+        return index >= 0 && index < values.length ? stringify(values[index]) : '';
+      });
+    }
+    const named = Object.create(null);
+    for (const [key, spec] of Object.entries(placeholders)) {
+      const content = typeof spec?.content === 'string' ? spec.content : '';
+      named[key.toLowerCase()] = content.replace(/\$(\$|(\d+))/g, (_, token, num) => {
+        if (token === '$') return '$';
+        const index = Number(num) - 1;
+        return index >= 0 && index < values.length ? stringify(values[index]) : '';
+      });
+    }
+    pattern.lastIndex = 0;
+    return raw.replace(pattern, (match, name, num) => {
+      if (match === '$$') return '$';
+      if (name) {
+        const key = name.toLowerCase();
+        return Object.prototype.hasOwnProperty.call(named, key) ? named[key] : match;
+      }
+      if (num) {
+        const index = Number(num) - 1;
+        return index >= 0 && index < values.length ? stringify(values[index]) : '';
+      }
+      return match;
+    });
+  }
+  let zhI18nCatalog = null;
+  let zhI18nRawMessages = null;
+  let zhI18nStaticCache = null;
+  let zhI18nPrefetched = false;
+  function rebuildI18nCatalogCache() {
+    if (!zhI18nCatalog) return;
+    const staticCache = new Map();
+    for (const [id, entry] of Object.entries(zhI18nCatalog)) {
+      if (!entry || typeof entry.message !== 'string') continue;
+      const originalMsg = zhI18nRawMessages?.get(id) ?? entry.message;
+      const override = strings[`i18n:${originalMsg}`] ??
+        (!hasCjkPattern.test(originalMsg) ? strings[originalMsg] : undefined);
+      const patched = typeof override === 'string' && override ? override : originalMsg;
+      entry.message = patched;
+      if (patched && !patched.includes('$')) {
+        let resolved = patched;
+        if (!hasCjkPattern.test(resolved)) {
+          const templateOverride = strings[`i18n:${resolved}`];
+          if (typeof templateOverride === 'string' && templateOverride) resolved = templateOverride;
+          else {
+            const translated = translate(resolved);
+            if (translated) resolved = translated;
+          }
+        }
+        staticCache.set(id, resolved);
+      }
+    }
+    zhI18nStaticCache = staticCache;
+  }
+  function prefetchI18nCatalog() {
+    if (zhI18nPrefetched || typeof fetch !== 'function') return;
+    zhI18nPrefetched = true;
+    let versionParam = '';
+    try {
+      for (const script of document.querySelectorAll?.('script[src]') ?? []) {
+        const src = script.getAttribute('src') || '';
+        if (!src.includes('/main.js')) continue;
+        const parsed = new URL(src, location.href);
+        if (parsed.pathname === '/main.js' && parsed.searchParams.has('v')) {
+          versionParam = `?v=${encodeURIComponent(parsed.searchParams.get('v'))}`;
+          break;
+        }
+      }
+    } catch { /* Ignore invalid script URLs. */ }
+    fetch(`/i18n/zh-CN.json${versionParam}`, { credentials: 'same-origin' })
+      .then(res => res.ok ? res.json() : null)
+      .then(data => {
+        if (!stopped && data && typeof data === 'object' && !Array.isArray(data)) {
+          const rawMessages = new Map();
+          for (const [id, entry] of Object.entries(data)) {
+            if (entry && typeof entry.message === 'string') rawMessages.set(id, entry.message);
+          }
+          zhI18nRawMessages = rawMessages;
+          zhI18nCatalog = data;
+          rebuildI18nCatalogCache();
+          if (!bootListening && document.body && !stopped) {
+            pendingRoots.add(document.body);
+            flush();
+          }
+        }
+      })
+      .catch(() => {});
+  }
+  function installI18nAdapter() {
+    const i18n = window.chrome?.i18n;
+    const original = i18n?.getMessage;
+    if (typeof original !== 'function' || nativeMenuHooks.some(h => h.kind === 'i18n')) return;
+    prefetchI18nCatalog();
+    const wrapped = function localizedChromeI18nGetMessage(id, substitutions, options) {
+      const base = Reflect.apply(original, this, [id, substitutions, options]);
+      if (stopped || typeof base !== 'string' || !base) return base;
+      if (zhI18nStaticCache && !options?.escapeLt && typeof id === 'string') {
+        const cached = zhI18nStaticCache.get(id);
+        if (cached !== undefined) return cached;
+      }
+      let candidate = base;
+      if (zhI18nCatalog && typeof id === 'string' && Object.prototype.hasOwnProperty.call(zhI18nCatalog, id)) {
+        const official = formatI18nEntry(zhI18nCatalog[id], substitutions, options);
+        if (official && official !== base) candidate = official;
+      }
+      if (!hasCjkPattern.test(candidate)) {
+        const templateOverride = strings[`i18n:${candidate}`];
+        if (typeof templateOverride === 'string' && templateOverride) return templateOverride;
+        const translated = translate(candidate);
+        if (translated) return translated;
+      }
+      return candidate;
+    };
+    try {
+      i18n.getMessage = wrapped;
+      nativeMenuHooks.push({ key: 'getMessage', original, wrapper: wrapped, kind: 'i18n', owner: i18n });
+    } catch { /* Read-only chrome.i18n stays intact. */ }
+  }
+  function createWindowSnapshot(targetWindow) {
+    const functions = [], objects = [];
+    for (const key of Object.keys(targetWindow)) {
+      const descriptor = Object.getOwnPropertyDescriptor(targetWindow, key);
+      if (!descriptor || !Object.prototype.hasOwnProperty.call(descriptor, 'value')) continue;
+      const value = descriptor.value;
+      if (typeof value === 'function') {
+        const source = Function.prototype.toString.call(value);
+        if (source.endsWith('{ [native code] }')) continue;
+        const isClass = Boolean(value.prototype?.isReactComponent) || (source.charCodeAt(0) === 99 && /^class\b/.test(source));
+        functions.push({key, original: value, source, isClass, writable: Boolean(descriptor.writable)});
+      } else if (value && typeof value === 'object' && value.window !== value) {
+        objects.push({key, value});
+      }
+    }
+    return {functions, objects};
+  }
+  const SYMBOL_CACHE_STORAGE_KEY = '__agh_symbol_cache_v1';
+  let symbolCacheHit = false;
+  function getBundleCacheKey() {
+    try {
+      const src = document.querySelector?.('script[src*="/main.js"]')?.getAttribute?.('src');
+      if (typeof src !== 'string' || !src.includes('/main.js')) return null;
+      return `${src}|${VERSION}|${runtimeOptions?.contextOverridesEnabled === true ? 1 : 0}`;
+    } catch {
+      return null;
+    }
+  }
+  function readSymbolCache(bundleCacheKey) {
+    if (!bundleCacheKey) return null;
+    try {
+      const raw = window.localStorage?.getItem?.(SYMBOL_CACHE_STORAGE_KEY);
+      if (typeof raw !== 'string' || !raw) return null;
+      const parsed = JSON.parse(raw);
+      if (!parsed || parsed.v !== 1 || parsed.key !== bundleCacheKey) return null;
+      if (!Array.isArray(parsed.f) || !Array.isArray(parsed.o)) return null;
+      if (parsed.f.length === 0 && parsed.o.length === 0) return null;
+      const c = parsed.counts;
+      if (!c || typeof c.status !== 'number' || typeof c.menu !== 'number' || typeof c.prompt !== 'number' ||
+          typeof c.terminal !== 'number' || typeof c.ring !== 'number' || typeof c.ctxF !== 'number' ||
+          typeof c.ctxO !== 'number' || typeof c.ui !== 'number') {
+        return null;
+      }
+      if (!parsed.mMap || typeof parsed.mMap !== 'object' || !parsed.uiMap || typeof parsed.uiMap !== 'object' || !Array.isArray(parsed.lexLinks)) {
+        return null;
+      }
+      return parsed;
+    } catch {
+      return null;
+    }
+  }
+  function writeSymbolCache(bundleCacheKey, result) {
+    if (!bundleCacheKey || !result) return;
+    const {counts, fnKeys, objKeys, mMap, uiMap, lexLinks} = result;
+    if (fnKeys.length === 0 && objKeys.length === 0) return;
+    if (counts.status === 0 && counts.menu === 0 && counts.prompt === 0 &&
+        counts.terminal === 0 && counts.ring === 0 && counts.ctxF === 0 && counts.ctxO === 0) return;
+    try {
+      window.localStorage?.setItem?.(SYMBOL_CACHE_STORAGE_KEY, JSON.stringify({
+        v: 1,
+        key: bundleCacheKey,
+        f: fnKeys,
+        o: objKeys,
+        mMap,
+        uiMap,
+        lexLinks,
+        counts,
+      }));
+    } catch { /* Ignore quota or storage unavailability. */ }
+  }
+  function createCachedWindowSnapshot(targetWindow, cached) {
+    const functions = [], objects = [];
+    const seenF = new Set(), seenO = new Set();
+    for (let i = 0; i < cached.f.length; i++) {
+      const key = cached.f[i];
+      if (typeof key !== 'string' || seenF.has(key)) continue;
+      seenF.add(key);
+      const descriptor = Object.getOwnPropertyDescriptor(targetWindow, key);
+      if (!descriptor || !Object.prototype.hasOwnProperty.call(descriptor, 'value')) return null;
+      const value = descriptor.value;
+      if (typeof value !== 'function') return null;
+      const source = Function.prototype.toString.call(value);
+      if (source.endsWith('{ [native code] }')) return null;
+      const isClass = Boolean(value.prototype?.isReactComponent) || (source.charCodeAt(0) === 99 && /^class\b/.test(source));
+      functions.push({key, original: value, source, isClass, writable: Boolean(descriptor.writable)});
+    }
+    for (let i = 0; i < cached.o.length; i++) {
+      const key = cached.o[i];
+      if (typeof key !== 'string' || seenO.has(key)) continue;
+      seenO.add(key);
+      const descriptor = Object.getOwnPropertyDescriptor(targetWindow, key);
+      if (!descriptor || !Object.prototype.hasOwnProperty.call(descriptor, 'value')) return null;
+      const value = descriptor.value;
+      if (!value || typeof value !== 'object' || value.window === value) return null;
+      objects.push({key, value});
+    }
+    return {functions, objects};
+  }
+  function detectQuotaRingKey(windowSnapshot) {
+    for (const entry of windowSnapshot.functions) {
+      if (entry.isClass || entry.original === createContextRingView) continue;
+      if (entry.source.includes('remainingFraction') && entry.source.includes('quota-progress-circle')) return entry.key;
+    }
+    return null;
+  }
+  function runNativeInstallers(windowSnapshot, symbolCache = null) {
+    const hookStart = nativeMenuHooks.length;
+    const ringKey = detectQuotaRingKey(windowSnapshot);
+    const ctxFound = contextRings.bindNativeGlobals(windowSnapshot) ?? {functionKeys: [], objectKeys: []};
+    const menuFnKeys = installNativeMenuHooks(windowSnapshot) ?? [];
+    statusFormatters = installStatusFormatters({
+      strings,
+      translate,
+      windowSnapshot,
+      symbolCache,
+      onMarketplaceQuery: () => { if (!stopped) requestMarketplaceIfNeeded(); },
+      register: (key, original, wrapper, kind, owner) => nativeMenuHooks.push({key, original, wrapper, kind, owner}),
+    });
+    const addedHooks = nativeMenuHooks.slice(hookStart);
+    const counts = {
+      status: statusFormatters?.count ?? 0,
+      ui: statusFormatters?.uiKeys?.length ?? 0,
+      menu: addedHooks.filter(h => h.kind === 'menu').length,
+      prompt: addedHooks.filter(h => h.kind === 'default-prompt').length,
+      terminal: addedHooks.filter(h => h.kind === 'terminal-snapshot').length,
+      ring: ringKey ? 1 : 0,
+      ctxF: ctxFound.functionKeys.length,
+      ctxO: ctxFound.objectKeys.length,
+    };
+    const discovered = statusFormatters?.discoveredSymbols;
+    const fnSet = new Set([
+      ...(discovered?.functions ?? []),
+      ...menuFnKeys,
+      ...ctxFound.functionKeys,
+    ]);
+    if (ringKey) fnSet.add(ringKey);
+    const objSet = new Set([
+      ...(discovered?.objects ?? []),
+      ...ctxFound.objectKeys,
+    ]);
+    return {
+      counts,
+      fnKeys: [...fnSet],
+      objKeys: [...objSet],
+      mMap: discovered?.mMap ?? {},
+      uiMap: discovered?.uiMap ?? {},
+      lexLinks: discovered?.lexLinks ?? [],
+      cacheMismatch: Boolean(statusFormatters?.cacheMismatch),
+      hookStart,
+    };
+  }
+  function rollbackNativeInstallers(hookStart) {
+    for (let i = nativeMenuHooks.length - 1; i >= hookStart; i--) {
+      const hook = nativeMenuHooks[i];
+      const owner = hook.owner || window;
+      if (owner[hook.key] === hook.wrapper) owner[hook.key] = hook.original;
+    }
+    nativeMenuHooks.length = hookStart;
+    statusFormatters = null;
+    contextRings.resetNativeGlobals?.();
+  }
+  function symbolCountsMatch(actual, expected) {
+    return Boolean(expected) &&
+      actual.status === expected.status &&
+      actual.ui === expected.ui &&
+      actual.menu === expected.menu &&
+      actual.prompt === expected.prompt &&
+      actual.terminal === expected.terminal &&
+      actual.ring === expected.ring &&
+      actual.ctxF === expected.ctxF &&
+      actual.ctxO === expected.ctxO;
+  }
+  const MARKETPLACE_VIEW_SELECTOR = [
+    '[data-testid="customizations-marketplace"]',
+    '[data-testid="customization-card"]',
+    '[data-testid="plugin-detail-footer"]',
+    '[data-testid="plugin-suggested-prompt-row"]',
+    '[data-testid="plugin-sidecar-modal"]',
+    '[id*="plugin-detail-tabpanel"]',
+  ].join(',');
+  function isMarketplaceRoute() {
+    const pathname = window.location?.pathname ?? '';
+    return typeof pathname === 'string' && (pathname === '/customizations' || pathname.startsWith('/customizations/') || pathname.includes('marketplace'));
+  }
+  function findElementFiber(element) {
+    if (!element || typeof element !== 'object') return null;
+    const key = Object.keys(element).find(k => k.startsWith('__reactFiber$') || k.startsWith('__reactInternalInstance$'));
+    if (!key) return null;
+    let fiber = element[key];
+    let root = fiber;
+    while (root?.return) root = root.return;
+    if (root?.stateNode?.current && root.stateNode.current !== root && fiber?.alternate) fiber = fiber.alternate;
+    return fiber || null;
+  }
+  function patchScopedTextNodes(root, lookup) {
+    if (!root || typeof document.createTreeWalker !== 'function') return;
+    let walker;
+    try { walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT); } catch { return; }
+    let node;
+    while ((node = walker.nextNode())) {
+      const el = node.parentElement;
+      if (!el || !isTextAllowed(el)) continue;
+      const previous = texts.get(node);
+      const source = previous ? previous.original : node.data;
+      const trimmed = source.trim();
+      if (!trimmed) continue;
+      const replacement = lookup(trimmed, el);
+      if (typeof replacement !== 'string' || replacement === trimmed) continue;
+      const translated = source.replace(trimmed, () => replacement);
+      if (node.data === translated) continue;
+      texts.set(node, {original: source, translated});
+      node.data = translated;
+    }
+  }
+  function refreshMarketplaceViews() {
+    if (stopped || !document.body) return;
+    let elements = [];
+    try {
+      const found = document.body.querySelectorAll?.(MARKETPLACE_VIEW_SELECTOR);
+      if (found) elements = Array.from(found);
+    } catch { /* Ignore unsupported selectors on minimal DOM shims. */ }
+    if (!elements.length && isMarketplaceRoute() && document.body.firstElementChild) {
+      elements = [document.body.firstElementChild];
+    }
+    const seenFibers = new Set();
+    const updatedOwners = new Set();
+    const detailRoute = /^\/customizations\/marketplaces\/antigravity-plugins-official\/plugins\/([^/]+)\/?$/.exec(window.location?.pathname ?? '');
+    const detailRouteId = detailRoute ? `antigravity-plugins-official/plugin/${detailRoute[1]}` : null;
+    for (let i = 0; i < elements.length; i++) {
+      const el = elements[i];
+      const fiber = findElementFiber(el);
+      if (!fiber) continue;
+      let cursor = fiber, hops = 0, cardProps = null;
+      while (cursor && hops < 80) {
+        if (hops < 8 && !cardProps) {
+          const p = cursor.memoizedProps;
+          if (p?.search?.marketplace === 'antigravity-plugins-official' &&
+              typeof p.search.id === 'string' && p.search.id.startsWith('antigravity-plugins-official/plugin/')) {
+            cardProps = p;
+          }
+        }
+        if (seenFibers.has(cursor)) {
+          if (hops >= 8) break;
+        } else {
+          seenFibers.add(cursor);
+          const stateNode = cursor.stateNode;
+          if (stateNode && typeof stateNode.forceUpdate === 'function' && !updatedOwners.has(stateNode)) {
+            updatedOwners.add(stateNode);
+            try { stateNode.forceUpdate(); } catch { /* Ignore React update errors on unmounting fibers. */ }
+          }
+        }
+        cursor = cursor.return;
+        hops++;
+      }
+      if (cardProps) {
+        const pluginId = cardProps.search.id;
+        const exactCardMap = new Map();
+        for (const field of ['name', 'description']) {
+          const text = cardProps[field];
+          if (typeof text !== 'string') continue;
+          const key = `marketplace:${pluginId}:${field}:${text}`;
+          const translated = Object.prototype.hasOwnProperty.call(strings, key) ? strings[key] : null;
+          if (typeof translated === 'string' && translated !== text) exactCardMap.set(text.trim(), translated);
+        }
+        if (exactCardMap.size) patchScopedTextNodes(el, text => exactCardMap.get(text) ?? null);
+      }
+    }
+    if (detailRouteId) {
+      const detailFields = ['name', 'description', 'prompt', 'sidecar-name', 'sidecar-description', 'skill-name', 'skill-description', 'agent-description', 'rule-description', 'readme'];
+      const targetRoots = elements.length ? elements : [document.body];
+      for (let i = 0; i < targetRoots.length; i++) {
+        patchScopedTextNodes(targetRoots[i], text => {
+          for (let f = 0; f < detailFields.length; f++) {
+            const key = `marketplace:${detailRouteId}:${detailFields[f]}:${text}`;
+            if (Object.prototype.hasOwnProperty.call(strings, key)) return strings[key];
+          }
+          return null;
+        });
+      }
+    }
+  }
   const api={
     version:VERSION,
     contextOverridesEnabled:runtimeOptions?.contextOverridesEnabled === true,
-    status:()=>({version:VERSION,active:!stopped,textNodes:texts.size,attributes:[...attributes.values()].reduce((n,m)=>n+m.size,0),batches,entries:Object.keys(strings).length,nativeMenuAdapters:nativeMenuHooks.filter(h=>h.kind==='menu').length,defaultPromptAdapters:nativeMenuHooks.filter(h=>h.kind==='default-prompt').length,statusAdapters:statusFormatters?.count??0,contextUsage:contextRings.status(),chineseTitles:contextRings.titleStatus()}),
+    status:()=>({version:VERSION,active:!stopped,textNodes:texts.size,attributes:[...attributes.values()].reduce((n,m)=>n+m.size,0),batches,entries:Object.keys(strings).length,nativeMenuAdapters:nativeMenuHooks.filter(h=>h.kind==='menu').length,defaultPromptAdapters:nativeMenuHooks.filter(h=>h.kind==='default-prompt').length,statusAdapters:statusFormatters?.count??0,symbolCacheHit,contextUsage:contextRings.status(),chineseTitles:contextRings.titleStatus()}),
     setFallbackTitles:contextRings.setFallbackTitles,
     collectUnknown,
-    refresh(next) { clearPending();restore();setStrings(next);statusFormatters?.setStrings(strings);pendingRoots.add(document.body);flush();return api.status(); },
+    mergeStrings(extra) {
+      if (stopped || !extra || typeof extra !== 'object') return api.status();
+      const incoming = extra.strings && typeof extra.strings === 'object' ? extra.strings : extra;
+      let added = 0, addedMarketplace = false, needsReindex = false;
+      const merged = Object.assign({}, strings);
+      for (const [key, text] of Object.entries(incoming)) {
+        if (typeof text !== 'string') continue;
+        merged[key] = text;
+        added++;
+        if (key.startsWith('marketplace:')) addedMarketplace = true;
+        else needsReindex = true;
+      }
+      if (!added) return api.status();
+      strings = merged;
+      if (needsReindex) {
+        setStrings(strings);
+        rebuildI18nCatalogCache();
+      } else {
+        if (addedMarketplace && translationIndex) translationIndex.hasMarketplace = true;
+        translationIndex?.negativeCache?.clear();
+      }
+      statusFormatters?.setStrings(strings);
+      if (!stopped && document.body) {
+        pendingRoots.add(document.body);
+        flush();
+        if (addedMarketplace) refreshMarketplaceViews();
+      }
+      return api.status();
+    },
+    refresh(next) {
+      if (stopped) return api.status();
+      clearPending();restore();setStrings(next);rebuildI18nCatalogCache();statusFormatters?.setStrings(strings);
+      if(document.body){pendingRoots.add(document.body);flush();if(translationIndex?.hasMarketplace)refreshMarketplaceViews();}
+      return api.status();
+    },
     uninstall() {
-      stopped=true;clearPending();restore();contextRings.dispose();
-      for(const hook of nativeMenuHooks){const owner=hook.owner||window;if(owner[hook.key]===hook.wrapper)owner[hook.key]=hook.original;}
+      stopped=true;
+      clearPending();restore();contextRings.dispose();
+      for(let i=nativeMenuHooks.length-1;i>=0;i--){const hook=nativeMenuHooks[i],owner=hook.owner||window;if(owner[hook.key]===hook.wrapper)owner[hook.key]=hook.original;}
       nativeMenuHooks.length=0;
-      if(originalLang===null)document.documentElement.removeAttribute('lang');else document.documentElement.setAttribute('lang',originalLang);
+      if(originalLang===null)document.documentElement?.removeAttribute('lang');else document.documentElement?.setAttribute('lang',originalLang);
       if(window.__antigravityChineseHelper===api)delete window.__antigravityChineseHelper;
       return {active:false};
     }
   };
   window.__antigravityChineseHelper=api;
-  const start=()=>{if(stopped)return;installNativeMenuHooks();statusFormatters=installStatusFormatters({strings,translate,register:(key,original,wrapper,kind,owner)=>nativeMenuHooks.push({key,original,wrapper,kind,owner})});document.documentElement.setAttribute('lang','zh-CN');pendingRoots.add(document.body);flush();};
-  if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',start,{once:true});else start();
+  const start=()=>{
+    bootListening = false;
+    if(stopped || !document.documentElement || !document.body) return;
+    if (!langCaptured) { originalLang = document.documentElement.getAttribute('lang'); langCaptured = true; }
+    installI18nAdapter();
+    const bundleCacheKey = getBundleCacheKey();
+    const cached = bundleCacheKey ? readSymbolCache(bundleCacheKey) : null;
+    let matchedCache = false;
+    if (cached) {
+      const cachedSnapshot = createCachedWindowSnapshot(window, cached);
+      if (cachedSnapshot) {
+        const result = runNativeInstallers(cachedSnapshot, cached);
+        cachedSnapshot.functions.length = 0;
+        cachedSnapshot.objects.length = 0;
+        if (!result.cacheMismatch && symbolCountsMatch(result.counts, cached.counts)) {
+          matchedCache = true;
+        } else {
+          rollbackNativeInstallers(result.hookStart);
+        }
+      }
+    }
+    if (!matchedCache) {
+      const windowSnapshot = createWindowSnapshot(window);
+      const result = runNativeInstallers(windowSnapshot);
+      windowSnapshot.functions.length = 0;
+      windowSnapshot.objects.length = 0;
+      if (bundleCacheKey) writeSymbolCache(bundleCacheKey, result);
+    }
+    symbolCacheHit = matchedCache;
+    if (runtimeOptions?.fallbackTitles === true) contextRings.setFallbackTitles(true);
+    if (isMarketplaceRoute()) requestMarketplaceIfNeeded();
+    document.documentElement.setAttribute('lang','zh-CN');
+    pendingRoots.add(document.body);
+    flush();
+  };
+  if(document.readyState==='loading') {
+    if (document.documentElement) document.documentElement.setAttribute('lang','zh-CN');
+    installI18nAdapter();
+    prefetchI18nCatalog();
+    bootListening = true;
+    document.addEventListener('DOMContentLoaded',start,{once:true});
+  } else start();
   return api;
 })

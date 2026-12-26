@@ -63,18 +63,19 @@ test('scheduled task displays localize native intervals, weekdays, dates and tim
   assert.equal(f.window.summary({minutes:3}), '每 3 分钟');
   assert.equal(f.window.summary({minutes:3,days:'Mon, Wed and Fri'}), '星期一、星期三、星期五，每 3 分钟');
   assert.equal(f.window.summary({text:'Every hour at :15 on Fridays'}), '星期五，每小时第 15 分钟');
-  assert.equal(f.window.summary({text:'Every hour, 9 AM to 5 PM, on weekdays'}), '工作日，上午 9:00 至下午 5:00每小时');
-  assert.equal(f.window.summary({text:'Daily at 9:15 AM, 12:15 PM and 1:15 PM'}), '每天 上午 9:15、下午 12:15、下午 1:15');
-  assert.equal(f.window.summary({monthly:'2nd',time:'9:30 AM'}), '每月 2 日 上午 9:30');
+  assert.equal(f.window.summary({text:'Every hour, 9 AM to 5 PM, on weekdays'}), '工作日，09:00 至 17:00 每小时一次');
+  assert.equal(f.window.summary({text:'Daily at 9:15 AM, 12:15 PM and 1:15 PM'}), '每天 09:15、12:15、13:15');
+  assert.equal(f.window.summary({monthly:'2nd',time:'9:30 AM'}), '每月 2 日 09:30');
   assert.equal(f.window.summary({text:'Unknown schedule'}), 'Unknown schedule');
-  assert.equal(f.window.summary(null), '自定义排程');
-  assert.equal(f.window.nextRun('tomorrow','11:30 AM','EST'), '预计下次运行：明天 上午 11:30 EST');
-  assert.equal(f.window.nextRun('November 19','1:15 PM','UTC+8'), '预计下次运行：11 月 19 日 下午 1:15 UTC+8');
-  assert.equal(f.window.runDate(-1,'9:00 AM'), '昨天 上午 9:00');
-  assert.equal(f.window.runDate('Jul 6, 2025','1:15 PM'), '2025 年 7 月 6 日 下午 1:15');
+  assert.equal(f.window.summary(null), '自定义计划');
+  assert.equal(f.window.nextRun('tomorrow','11:30 AM','EST'), '预计下次运行：明天 11:30 EST');
+  assert.equal(f.window.nextRun('November 19','1:15 PM','UTC+8'), '预计下次运行：11 月 19 日 13:15 UTC+8');
+  assert.equal(f.window.runDate(-1,'9:00 AM'), '昨天 09:00');
+  assert.equal(f.window.runDate('Jul 6, 2025','1:15 PM'), '2025 年 7 月 6 日 13:15');
   assert.equal(f.window.runDate('Jul 6','1:15 PM',{withTime:false}), '7 月 6 日');
-  adapters.setStrings({'schedule-time:AM':'早上'});
-  assert.equal(f.window.runDate(0,'9:00 AM'), '今天 早上 9:00');
+  assert.equal(f.window.runDate(0,'9:00 AM'), '今天 09:00');
+  adapters.setStrings({'Custom schedule':'定制计划'});
+  assert.equal(f.window.summary(null), '定制计划');
   f.uninstall()();
   assert.equal(f.window.summary,original);
 });
@@ -494,7 +495,7 @@ test('tool errors preserve native dynamic suffixes and distinguish the MCP fixed
   assert.equal(f.window.errorTitle({step:{case:'generic'},command}), '运行时出错：'+command);
   const file = {type:() => null,props:{fileUri:'file:///Error while editing notebook'}};
   const title = f.window.errorTitle({step:{case:'editNotebook'},file});
-  assert.equal(title.props.children[0], '编辑笔记本时出错');
+  assert.equal(title.props.children[0], '编辑 Notebook 时出错');
   assert.equal(title.props.children[1], file);
   const fallback = f.window.mcp({errorDetailsProp:{errorCode:0}}).props.children[2].props.text.props.children.props.children;
   assert.equal(fallback, '智能体遇到内部错误。');
@@ -618,7 +619,7 @@ test('protected fallback labels are distinct from identical account names, schem
   `);
   f.install();
   const accountText = props => f.window.account(props).props.children[1].props.children[0].props.children;
-  assert.equal(accountText({}), '账户');
+  assert.equal(accountText({}), '账号');
   assert.equal(accountText({name:'Account'}), 'Account');
   assert.equal(accountText({email:'Account'}), 'Account');
   assert.equal(f.window.checkbox({schema:{},value:true}).props.children[1].props.children, '已启用');
@@ -817,12 +818,12 @@ test('summary item nouns install before compiled running and completed summaries
   };
   var decap=text=>!text||/^[A-Z]{2}/.test(text)?text:text.charAt(0).toLowerCase()+text.slice(1);`);
   f.install();
-  assert.equal(f.window.group({steps:{other:2,commands:1,edits:3},isRunning:false}), '已查看 文件, 已运行 命令, 已编辑 文件');
-  assert.equal(f.window.group({steps:{other:1,artifacts:true},isRunning:false}), '已查看 交付物');
-  assert.equal(f.window.running({edit:true,count:2,artifacts:true}), '正在编辑 交付物');
+  assert.equal(f.window.group({steps:{other:2,commands:1,edits:3},isRunning:false}), '已查看文件，已运行命令，已编辑文件');
+  assert.equal(f.window.group({steps:{other:1,artifacts:true},isRunning:false}), '已查看交付物');
+  assert.equal(f.window.running({edit:true,count:2,artifacts:true}), '正在编辑交付物');
   for(const [toolSummary,expected] of [
-    ['Answer  Codex R2 $& questions on wrappers and naming','运行中 answer  Codex R2 $& questions on wrappers and naming'],
-    ['rUnNiNg  Answer $& questions','运行中  Answer $& questions']
+    ['Answer  Codex R2 $& questions on wrappers and naming','正在运行 answer  Codex R2 $& questions on wrappers and naming'],
+    ['rUnNiNg  Answer $& questions','正在运行  Answer $& questions']
   ]) {
     const active=Object.freeze({command:true,toolSummary});
     assert.equal(f.window.running(active),expected);
@@ -1184,7 +1185,7 @@ test('native status helpers retain lexical selectors and preserve initialization
   f.window.state.executionStatus.status.value='Working';
   assert.equal(displayed(),'Working','an initialization label matching the native fallback stays raw');
   f.window.state.executionStatus={status:{case:'idle'}};
-  assert.equal(displayed(),'等待中','the renderer owns its default fallback');
+  assert.equal(displayed(),'处理中','the renderer owns its default fallback');
   assert.equal(displayed({...loadingProps,loadingStateTextOverride:'Working'}),'Working','a loading override retains its text');
   assert.equal(displayed({...loadingProps,focus:'Working'}),'Working','a supplied focus matching the fallback retains its text');
   f.window.fixtureDerivedFocus='Working';
@@ -1195,7 +1196,7 @@ test('native status helpers retain lexical selectors and preserve initialization
   f.window.state.executionStatus={status:{case:'modelRequest',value:{attempt:0,maxAttempts:3}}};
   assert.equal(f.window.HFb(),'模型暂不可用，正在重试');
   f.window.state.activeHook={hookName:'context_summary',startedAt:69000};
-  assert.equal(f.window.FFb(),'正在压缩 · 31秒');
+  assert.equal(f.window.FFb(),'正在压缩 · 31 秒');
   f.window.state.activeHook={hookName:'other',startedAt:69000};
   assert.equal(f.window.FFb(),undefined,'unrecognized hook status stays native');
 });
@@ -1214,7 +1215,8 @@ test('render-info summary reuses plain titles while preserving structured data a
   assert.equal(f.window.uda({title:'Message to External Agent'}),'发给 外部智能体 的消息');
   assert.equal(f.window.uda({titlePrefix:'Timed',title:'0.5s timer: Timer has expired'}),'已计时 0.5s timer: Timer has expired');
   assert.equal(f.window.uda({titlePrefix:'Custom prefix',title:'custom  title'}),'Custom prefix custom  title');
-  adapters.setStrings({'swarm-ui:Coordinator':'负责人'});
+  assert.equal(f.window.uda({title:'Message from @coordinator'}),'来自 @coordinator 的消息');
+  adapters.setStrings({'message-role:@coordinator':'@负责人'});
   assert.equal(f.window.uda({title:'Message from @coordinator'}),'来自 @负责人 的消息');
 });
 
@@ -1323,7 +1325,7 @@ test('managed tool cards and running summaries translate their own labels and pr
     ['Message from Parent Agent','来自父智能体的消息'],
     ['Message to Root Agent','发给 根智能体 的消息'],
     ['Message from Role $& (research)','来自 Role $&（研究者） 的消息'],
-    ['Message from @coordinator','来自 @协调员 的消息'],
+    ['Message from @coordinator','来自 @coordinator 的消息'],
     ['Message to @coordinator-helper','发给 @coordinator-helper 的消息'],
   ]) {
     const info=Object.freeze({title:raw,contentBlocks:[messageBlock]});
@@ -1482,7 +1484,7 @@ test('managed tool cards and running summaries translate their own labels and pr
   const readStatus='| member | state | parked on | last post |\n|---|---|---|---|\n| working | working | anything after #5 | #3 working |\n';
   const roster='- **@worker** (worker, Model — waiting, last seen just now) — waiting, last seen just now in `/tmp/worker — waiting, last seen just now`\n\n1 agent(s), 1 waiting\nchannels: #main, #docs (archived)\nboard: spanner (working)';
   for (const [tool,heading,prefix,markdown,expected] of [
-    ['swarm','channels','Listed',channelTable,'| 频道 | 主题 | 创建者 | 成员数 |\n|---|---|---|---|\n| #main | 所有人 | — | 全体成员 |\n| #status（已归档） | everyone (archived) | waiting | 2 |\n'],
+    ['swarm','channels','Listed',channelTable,'| 频道 | 主题 | 创建者 | 成员 |\n|---|---|---|---|\n| #main | 所有人 | — | 全体成员 |\n| #status（已归档） | everyone (archived) | waiting | 2 |\n'],
     ['read_board','swarm status (board #5)','Read',readStatus,'| 成员 | 状态 | 等待条件 | 最后留言 |\n|---|---|---|---|\n| working | 执行中 | #5 之后的任意消息 | #3 working |\n'],
     ['swarm','2 worker(s)','Killed','fix-1 on Mac, fix-2 on linux: killed on the board, so their board tools refuse from now on; each conversation there stops when its current turn ends.','已在留言板上终止 fix-1（Mac）, fix-2（linux）。这些成员已无法使用留言板工具，各自的对话将于当前轮次结束时停止。'],
     ['swarm','swarm status (working)','Checked',roster,'- **@worker** (执行成员, Model — waiting, last seen just now) — 等待中，刚刚在线，位置 `/tmp/worker — waiting, last seen just now`\n\n1 个智能体，1 个等待中\n频道：#main, #docs（已归档）\n留言板：spanner (working)']
@@ -1554,12 +1556,13 @@ test('native quota owners translate their own templates and retain server copy, 
   assert.equal(Object.getOwnPropertyDescriptor(f.window,'J2a'), undefined, 'the message helper is an unwritable lexical const');
   const reset = '2099-10-24T03:04:05Z';
   const model = {label:'Gemini {time} $& “Preview”',quotaInfo:{remainingFraction:0,resetTime:reset}};
-  const nativeDate = f.evaluate(`new Date(${JSON.stringify(reset)}).toLocaleString()`);
+  const parsedReset = new Date(reset);
+  const formattedDate = `${parsedReset.getFullYear()} 年 ${parsedReset.getMonth() + 1} 月 ${parsedReset.getDate()} 日 ${String(parsedReset.getHours()).padStart(2, '0')}:${String(parsedReset.getMinutes()).padStart(2, '0')}`;
   f.install();
-  assert.equal(f.window.NM(model,true,0,50), `发送消息需要至少 50 AI 积分。如需立即继续使用 ${model.label}，请购买更多 AI 积分。 你的套餐基础额度将于 ${nativeDate} 重置。`);
-  assert.equal(f.window.NM(model,true,0,0), `发送消息需要更多 AI 积分。如需立即继续使用 ${model.label}，请购买更多 AI 积分。 你的套餐基础额度将于 ${nativeDate} 重置。`);
-  assert.equal(f.window.NM(model,false,0,50), ` 你的套餐基础额度将于 ${nativeDate} 重置。 如需立即继续使用此模型，请启用 AI 积分超额使用。`);
-  assert.equal(f.window.NM(model,false,undefined,50), ` 你的套餐基础额度将于 ${nativeDate} 重置。`);
+  assert.equal(f.window.NM(model,true,0,50), `发送消息至少需要 50 点 AI 点数。如需立即继续使用 ${model.label}，请购买更多 AI 点数。你的套餐基础额度将于 ${formattedDate} 重置。`);
+  assert.equal(f.window.NM(model,true,0,0), `发送消息需要更多 AI 点数。如需立即继续使用 ${model.label}，请购买更多 AI 点数。你的套餐基础额度将于 ${formattedDate} 重置。`);
+  assert.equal(f.window.NM(model,false,0,50), `你的套餐基础额度将于 ${formattedDate} 重置。如需立即继续使用此模型，请启用 AI 点数超额抵扣。`);
+  assert.equal(f.window.NM(model,false,undefined,50), `你的套餐基础额度将于 ${formattedDate} 重置。`);
   assert.equal(f.window.NM(null,true,0,50), null);
   assert.equal(f.window.NM({...model,quotaInfo:{...model.quotaInfo,remainingFraction:0.5}},true,0,50), null);
   const details = reason => JSON.stringify({error:{details:[{reason,metadata:{model:'model-id',quotaResetTimeStamp:reset}}]}});
@@ -1569,7 +1572,7 @@ test('native quota owners translate their own templates and retain server copy, 
   assert.equal(rate.message,'请求过于频繁，请稍后重试！');
   const quota = f.window.K2a(details('QUOTA_EXHAUSTED'),backend,'https://example.com/plans',undefined,'model-id',model.label,true,callback);
   const span = quota.message.props.children;
-  assert.equal(span.props.children[0], ` 你的套餐基础额度将于 ${nativeDate} 重置。 ${backend}`);
+  assert.equal(span.props.children[0], `你的套餐基础额度将于 ${formattedDate} 重置。 ${backend}`);
   assert.equal(span.props['data-ch-keep'],true, 'backend copy is also protected from the DOM dictionary pass');
   const link = span.props.children[1].props.children[1];
   assert.equal(link.props.children,'查看套餐');
@@ -1658,6 +1661,52 @@ test('system notifications localize native event titles and prefixes while retai
   assert.equal(structured.props.children[1].props.children[0],part);
   installed.setStrings({'task-notification:finished':'已结束'});
   assert.equal(title(render({eventType:'task_notification',renderInfo:completedInfo,message:taskMessage})),'Run Stage 3 Codex counter review 已结束');
+
+  const forkMarkdown = [
+    'Branched from conversation `bc6093a5-fda9-465c-84b1-566d6fa506cb`.',
+    "Artifacts were copied into this conversation's artifact directory:",
+    '`/Users/demo/.gemini/antigravity/brain/7c5ee18b-d931-49a0-a282-1ffdf019607c`',
+    'scratch/ was not copied because the artifact directory held more than 256 MiB or 2000 files. Its files stay in the source conversation at `/Users/demo/.gemini/antigravity/brain/bc6093a5-fda9-465c-84b1-566d6fa506cb/scratch`; deleting the source conversation deletes them.',
+    "The source conversation's subagents were not branched with it; they remain there.",
+    "The source conversation's background tasks were not branched with it; they keep running there.",
+    'Custom upstream note stays verbatim.',
+  ].join('\n\n');
+  const forkInfo = Object.freeze({title:'Conversation Forked',markdown:forkMarkdown});
+  const forkStep = Object.freeze({eventType:'fork_notice',renderInfo:forkInfo,message:'<fork_notice>raw prompt</fork_notice>'});
+  const forkRendered = render(forkStep);
+  assert.equal(title(forkRendered),'已派生对话');
+  const forkBody = forkRendered.props.children.props.children.props.children.props;
+  assert.equal(forkBody.fallbackMarkdown,forkStep.message,'agent fork prompt remains intact');
+  assert.equal(forkInfo.markdown,forkMarkdown,'original step renderInfo is not mutated');
+  assert.deepEqual(forkBody.renderInfo.markdown.split('\n\n'),[
+    '派生自对话 `bc6093a5-fda9-465c-84b1-566d6fa506cb`。',
+    '交付物已复制到当前对话的交付物目录：',
+    '`/Users/demo/.gemini/antigravity/brain/7c5ee18b-d931-49a0-a282-1ffdf019607c`',
+    '由于交付物目录超过 256 MiB 或 2000 个文件，未复制 scratch/。其中的文件保留在源对话的 `/Users/demo/.gemini/antigravity/brain/bc6093a5-fda9-465c-84b1-566d6fa506cb/scratch` 中；删除源对话会一并删除它们。',
+    '源对话的子智能体未随分支复制，仍保留在源对话中。',
+    '源对话的后台任务未随分支复制，仍在源对话中继续运行。',
+    'Custom upstream note stays verbatim.',
+  ]);
+  const forkBlocksInfo = Object.freeze({
+    title:'Conversation Forked',
+    contentBlocks:Object.freeze([Object.freeze({block:Object.freeze({case:'markdown',value:[
+      'Branched from conversation `src-1`.',
+      "Artifacts were not copied, so this conversation's artifact directory starts out empty:",
+      '`/tmp/new`',
+      "The source's artifact directory held more than 128 MiB or 500 files, so it stays in the source conversation at `/tmp/old`; deleting the source conversation deletes it.",
+      "No workspace snapshot was taken at that step, so the fork's workspace starts from the source's current state.",
+    ].join('\n\n')})})]),
+  });
+  const forkBlocksRendered = render({eventType:'fork_notice',renderInfo:forkBlocksInfo,message:'raw'});
+  assert.equal(title(forkBlocksRendered),'已派生对话');
+  assert.deepEqual(forkBlocksRendered.props.children.props.children.props.children.props.renderInfo.contentBlocks[0].block.value.split('\n\n'),[
+    '派生自对话 `src-1`。',
+    '未复制交付物，因此当前对话的交付物目录为空：',
+    '`/tmp/new`',
+    '源对话的交付物目录超过 128 MiB 或 500 个文件，因此保留在源对话的 `/tmp/old` 中；删除源对话会一并删除它。',
+    '该步骤未记录工作区快照，因此分支的工作区从源对话的当前状态开始。',
+  ]);
+  assert.equal(title(render({eventType:'goal_stop',renderInfo:forkInfo,message:'raw'})),'Conversation Forked','non-fork events keep their title');
 });
 
 test('notification fallback owners distinguish supplied permission details and customization errors', () => {
@@ -1722,12 +1771,12 @@ test('native OS notification services translate owned fields once and preserve n
   const payload=Object.freeze({type:'request_action',cascadeId:'fixture-cascade',workspaceUri:'file:///raw  workspace',extra:{retained:true}});
   const suffixes=['  printf "$HOME"; echo “原样”\n./script  a','return document.querySelector("Code: ");\n// URL: https://example.com','https://example.com/path?q=URL:%20&x=$&'];
   const cases=[
-    ['Requesting your permission in Terminal:','Command: '+suffixes[0],'终端操作需要你的许可：','命令：'+suffixes[0]],
-    ['Requesting your permission to execute JavaScript:','Code: '+suffixes[1],'执行 JavaScript 需要你的许可：','代码：'+suffixes[1]],
-    ['Requesting your permission to open URL:','URL: '+suffixes[2],'打开网址需要你的许可：','URL：'+suffixes[2]],
+    ['Requesting your permission in Terminal:','Command: '+suffixes[0],'终端操作需要你的授权：','命令：'+suffixes[0]],
+    ['Requesting your permission to execute JavaScript:','Code: '+suffixes[1],'执行 JavaScript 需要你的授权：','代码：'+suffixes[1]],
+    ['Requesting your permission to open URL:','URL: '+suffixes[2],'打开网址需要你的授权：','URL：'+suffixes[2]],
     ['The agent has a question for you:','Click to respond to the question.','智能体有一个问题需要你回答：','Click to respond to the question.'],
     ['The agent has questions for you:','Agent finished: raw question','智能体有几个问题需要你回答：','Agent finished: raw question'],
-    ['Requesting your permission:','/tmp/Grant permission','需要你的许可：','/tmp/Grant permission'],
+    ['Requesting your permission:','/tmp/Grant permission','需要你的授权：','/tmp/Grant permission'],
     ['Action requires your attention','The agent is waiting for your input.','有操作需要你处理','智能体正在等待你输入。']
   ];
   for (const [title,body,expectedTitle,expectedBody] of cases) {
@@ -1794,14 +1843,14 @@ test('2.38 request notices localize when a subagent notification opens the paren
   const suppliedQuestion='Click to respond to the question.';
   const supplied='Open to review and confirm';
   const cases=[
-    {step:{case:'runCommand',value:{commandLine:command}},title:'终端操作需要你的许可：',body:'命令：'+command},
-    {resource:{action:'execute_url',target},title:'访问网站需要你的许可：',body:target},
-    {resource:{action:'download_url',target},title:'从以下地址下载需要你的许可：',body:target},
+    {step:{case:'runCommand',value:{commandLine:command}},title:'终端操作需要你的授权：',body:'命令：'+command},
+    {resource:{action:'execute_url',target},title:'访问网站需要你的授权：',body:target},
+    {resource:{action:'download_url',target},title:'从以下地址下载需要你的授权：',body:target},
     {resource:{action:'custom',target:'computer_confirm:fixture'},title:'确认敏感操作',body:'请打开会话查看并确认，智能体才能继续。',inbox:'待确认敏感操作'},
     {resource:{action:'custom',target:'computer.control_app:fixture'},title:'应用访问权限',body:'请打开会话查看并确认，智能体才能继续。',inbox:'应用访问权限'},
     {step:{case:'askQuestion',value:{questions:[]}},title:'智能体有一个问题需要你回答：',body:'点击回答这个问题。'},
     {step:{case:'askQuestion',value:{questions:[{question:suppliedQuestion}]}},title:'智能体有一个问题需要你回答：',body:suppliedQuestion},
-    {resource:{action:'custom',target:supplied},title:'需要你的许可：',body:supplied},
+    {resource:{action:'custom',target:supplied},title:'需要你的授权：',body:supplied},
   ];
   for(const [index,sample] of cases.entries()) {
     const frame={step:sample.step ?? {case:'generic'},requestedInteraction:{interaction:{
@@ -1983,14 +2032,14 @@ test('background fallbacks and combined idle counters localize at their source w
   f.window.state = {runningIds:['running','blocked'],subagents:[{conversationId:'blocked',needsAttention:true}],
     backgroundTasks:[{}],sections:[{locations:[1],title:'1 Subagent Running',items:[1,2]}]};
   const result = f.window.idleView();
-  assert.equal(result.props.children.props.children, '2 个子代理/任务运行中, 2 1 subagent running, 1 个受阻');
+  assert.equal(result.props.children.props.children, '2 个子智能体/任务运行中，2 1 subagent running，1 项已阻塞');
   assert.equal(result.props.mentionsSubagents, true);
   assert.equal(result.props.mentionsTasks, true);
   assert.equal(hooks, 5, 'the native Hook sequence runs once');
   f.window.state = {subagents:[{conversationId:'blocked',needsAttention:true}]};
-  assert.equal(f.window.idleView().props.children.props.children, '1 个子代理受阻');
+  assert.equal(f.window.idleView().props.children.props.children, '1 个子智能体已阻塞');
   f.window.state = {sections:[{locations:[1],items:[1,2]}]};
-  assert.equal(f.window.idleView().props.children.props.children, '2 累计项目');
+  assert.equal(f.window.idleView().props.children.props.children, '2 累计项');
   const input = {backgroundTasks:[{taskSnapshot:{id:'missing'}},{taskSnapshot:{id:'named',description:'Background Task'}}],
     accumulatedSections:[{key:'background_tasks',items:[{id:'done',renderInfo:{}}]}]};
   const rows = f.window.tasks.selector(input);
@@ -3023,8 +3072,7 @@ test('current permission source localizes owned titles and choices while preserv
   assert.equal(f.window.joc('read_file',false),'允许读取此路径？');
   assert.equal(f.window.joc('read_file',true),'保存规则，始终允许读取此路径？');
   const description='Run "Overview"  $&\nKeep CASE.';
-  const nativeDescription=originalTitle('command',false,description).slice('Allow '.length,-1);
-  assert.equal(f.window.joc('command',false,description),`允许${nativeDescription}？`);
+  assert.equal(f.window.joc('command',false,description),'允许运行 "Overview"  $&\nKeep CASE？');
   assert.equal(f.window.joc('command',false,description,{verbatim:true}),description);
   const target='echo "Yes, allow"  $&\n/tmp/a  b',pattern='command(echo "$&"  /tmp/a  b)',detail='Overview  /tmp/A  B';
   const spec=Object.freeze({resource:Object.freeze({action:'unsandboxed',target}),persistSuggestionType:2,suggestedPersistPattern:pattern,
@@ -3187,7 +3235,7 @@ test('current native mquery translates its owned query connector and preserves s
   f.install();
   const result = f.evaluate("(()=>{\n const props={status:3,step:{input:{targetDirectories:[],targetFiles:['file:///fixture/sample.txt'],goal:'fixture goal'},numItemsScored:2}};\n const nativeResult=rOb.mquery.renderer(props),rendered=bZ(nativeResult.props);\n function texts(value,out=[]){if(typeof value==='string'||typeof value==='number')out.push(String(value));else if(Array.isArray(value))value.forEach(child=>texts(child,out));else if(value?.props){texts(value.props.children,out);for(const key of ['title','content','prefix','trigger','cta','supplementaryView'])if(value.props[key]&&typeof value.props[key]==='object')texts(value.props[key],out)}return out}\n return{prefixOverride:nativeResult.props.prefixOverride,texts:texts(rendered)};\n})()");
   assert.equal(result.prefixOverride, '已完成语义搜索');
-  assert.deepEqual(Array.from(result.texts), ['sample.txt','目标：','"','fixture goal','"','2',' 项结果']);
+  assert.deepEqual(Array.from(result.texts), ['sample.txt','查询：','"','fixture goal','"','2',' 项结果']);
 });
 
 test('current native critique translates its overflow count without changing file paths', () => {
@@ -3945,7 +3993,7 @@ test('cloud disclosure links, hook empty states and account panel labels preserv
   assert.equal(dialog.props.onClose,dialog.props.onSubmit);
   const onAdd=()=>{},event='My  Start $& Event';
   const empty=f.window.hookEmpty({event,onAdd}).props.children;
-  assert.equal(empty[0].props.children,'尚未为 '+event+' 配置处理器。');
+  assert.equal(empty[0].props.children,'尚未为 '+event+' 配置处理程序。');
   assert.equal(empty[1].props.onClick,onAdd);
   const onOpen=()=>{},product='My  Product $&';
   const account=f.window.accountAction({product,onOpen}).props.children[2];
@@ -4556,7 +4604,7 @@ test('sidecar trust warning translates native callback copy while retaining mark
   const sidecar=Object.freeze({sidecarId:'my $& sidecar',config:{displayName:'See go/jetski-agent-sidecars#trusted-locations.'}});
   const props={sidecar,notifications,operations};const button=f.window.sidecarTrust(props),callback=button.props.onClick;
   await callback();
-  assert.equal(notifications[0].title,'此辅助任务从官方不支持的路径运行。请确保代码位于 google3 中的可信位置。');
+  assert.equal(notifications[0].title,'此辅助任务的运行路径不受官方支持。请确保代码位于 google3 中的可信位置。');
   assert.equal(notifications[0].message,'请参阅 [go/jetski-agent-sidecars#trusted-locations](http://go/jetski-agent-sidecars#trusted-locations)。');
   assert.equal(notifications[0].plainTextFallback,'请参阅 go/jetski-agent-sidecars#trusted-locations。');
   assert.equal(notifications[0].isMarkdown,true);assert.equal(notifications[0].tag,'untrusted-sidecar-warning-'+sidecar.sidecarId);
@@ -4889,7 +4937,7 @@ test('side-question default tabs, headers and new-tab actions preserve real name
   let renamed=0,selected=0;const onRename=()=>renamed++,onSelect=()=>selected++;
   const header=f.window.sideHeader({name:'Side Question',id:'child',onRename});
   assert.equal(header.props.title,'临时问题：Side Question');
-  assert.equal(header.props.children[0].props.children,'临时问题： ');
+  assert.equal(header.props.children[0].props.children,'临时问题：');
   assert.equal(header.props.children[1].props.children,'Side Question');
   assert.equal(header.props.children[1].props.onDoubleClick,onRename);
   const defaultHeader=f.window.sideHeader({id:'child'});
@@ -4931,7 +4979,7 @@ test('side-question origin translates both source modes without changing quotes 
   assert.equal(quoted.props.title,`源自“${excerpt}”`);
   assert.equal(quoted.props['aria-label'],`源自“${excerpt}”。在主对话中查看`);
   assert.equal(quoted.props.onClick,onClick);
-  for (const [subagent,source,destination] of [[false,'主对话','在主对话中查看'],[true,'子代理对话','在子代理对话中查看']]) {
+  for (const [subagent,source,destination] of [[false,'主对话','在主对话中查看'],[true,'子智能体对话','在子智能体对话中查看']]) {
     const button=f.window.sideOrigin({isMidTurn:true,subagent});
     assert.equal(button.props.children[2].props.children,source);
     assert.equal(button.props.title,`发起于${source}`);
@@ -5166,10 +5214,11 @@ test('native embed and Markdown plugin slots localize fixed labels and keep sour
   f.window.hookCalls=0;
   const credit=f.window.fixtureCredits({stepIndex:7});
   assert.equal(f.window.hookCalls,1);assert.equal(credit.props.onClick,f.window.latestCallback);
-  assert.equal(credit.props.text,'生成此回复消耗了 AI 积分');
+  assert.equal(credit.props.text,'生成此回复消耗了 AI 点数');
   const tooltip=credit.props.tooltipContent.props.children;
-  assert.equal(tooltip[0],'超出模型额度后将使用 AI 积分。你可以在“');
-  assert.equal(tooltip[1].props.children,'模型选项卡');assert.equal(tooltip[1].props.onClick,credit.props.onClick);
+  assert.equal(tooltip[0],'超出模型额度后将使用 AI 点数。你可以在');
+  assert.equal(tooltip[1].props.children,'模型标签页');assert.equal(tooltip[1].props.onClick,credit.props.onClick);
+  assert.equal(tooltip[2],'查看当前 AI 点数。');
   installed.setStrings({'Suggested plugin:':'插件建议：','AI Credits Used to Generate Response':'此回复使用了积分'});
   f.window.pluginContext.PluginCardRenderer=undefined;
   assert.equal(slot(props).props.children[0],'插件建议：');assert.equal(f.window.fixtureCredits({stepIndex:7}).props.text,'此回复使用了积分');
@@ -5269,14 +5318,14 @@ test('native default names and approval status preserve supplied names, task pay
   const idleShimmer=view=>view.props.children.at(-1);
   let idle=f.window.YSb({});assert.equal(idleShimmer(idle).props.children,'等待你批准');assert.equal(idleShimmer(idle).props.active,false);
   f.window.fixtureApproval=false;
-  idle=f.window.YSb({});assert.equal(idleShimmer(idle).props.children,'等待中');
+  idle=f.window.YSb({});assert.equal(idleShimmer(idle).props.children,'处理中');
   f.window.fixtureHideSubagents=false;
   idle=f.window.YSb({});assert.equal(idleShimmer(idle).props.children,'2 个任务运行中','the existing idle-summary source adapter still runs');
   f.window.fixtureRunningItems=f.window.fixtureNoop;
   idle=f.window.YSb({});assert.equal(idle.type,f.window.XSb);assert.equal(idle.props.statusText,'2 个任务运行中');
   assert.deepEqual(Array.from(idle.props.sections),['backgroundTasks']);assert.equal(idle.props.renderRunningItems,f.window.fixtureNoop);
   f.window.fixtureIdle.soleSubagent={conversationId:'child-1'};
-  idle=f.window.YSb({});assert.equal(idle.props.statusText,'正在等待子代理');
+  idle=f.window.YSb({});assert.equal(idle.props.statusText,'正在等待子智能体');
   assert.equal(idle.props.subagent,f.window.fixtureIdle.soleSubagent);
   f.window.fixtureHideSubagents=true;f.window.fixtureBrowserEnabled=true;f.window.fixtureBrowserItems=[{}];
   for(const text of ['Working','Waiting for your approval','Waiting for subagent']) {
@@ -5342,7 +5391,7 @@ test('native browser command callbacks localize setup and retain gated copy, URL
   const remoteResult=await plain.onTrigger('browser',remote.value);
   assert.equal(remoteResult,'DevTools 端口仍未开放。请确认 Chrome 正在运行，并已启用远程调试。');
   assert.equal(remote.calls.checks,1);assert.equal(remote.calls.warnings[0].title,'需要启用远程调试');
-  assert.ok(text(remote.calls.warnings[0].body).includes('请在该设备上完成以下步骤：'));
+  assert.ok(text(remote.calls.warnings[0].body).includes('请在该设备上（而非当前标签页中）完成以下步骤：'));
   assert.ok(text(remote.calls.warnings[0].body).includes('如果该设备是 cloudtop，请通过以下入口连接：'));
   assert.equal(elements(remote.calls.warnings[0].body).find(node=>node.type==='a').props.href,'http://go/crd');
   assert.equal(elements(remote.calls.warnings[0].body).find(node=>node.props.url).props.url,'chrome://inspect/#remote-debugging');
@@ -5598,8 +5647,14 @@ test('native dynamic display slots preserve supplied names, actions, and placeho
   const description='My  supplied description',plan='Custom  Plan';
   const setting=f.window.vdb({description,userSettings:{userDataCollectionForceDisabled:true},plan,product:'Antigravity'});
   assert.ok(setting.props.description.startsWith(description+'\n\n对于 '+plan));
-  assert.equal(setting.props.rightElement.props.tooltip,plan+' 已被强制关闭遥测。');
+  assert.equal(setting.props.rightElement.props.tooltip,'对于 '+plan+'，遥测已被强制禁用。');
   assert.equal(setting.props.rightElement.props['aria-label'],'For '+plan+', telemetry is force disabled.');
+  const yourPlanSetting=f.window.vdb({description,userSettings:{userDataCollectionForceDisabled:true},plan:'your plan',product:'Antigravity'});
+  assert.ok(yourPlanSetting.props.description.includes('\n\n对于 你的套餐，此设置已禁用。'));
+  assert.equal(yourPlanSetting.props.rightElement.props.tooltip,'对于 你的套餐，遥测已被强制禁用。');
+  const accountsSetting=f.window.vdb({description,userSettings:{userDataCollectionForceDisabled:true},plan:'Google AI Ultra accounts',product:'Antigravity'});
+  assert.ok(accountsSetting.props.description.includes('\n\n对于 Google AI Ultra 账号，此设置已禁用。'));
+  assert.equal(accountsSetting.props.rightElement.props.tooltip,'对于 Google AI Ultra 账号，遥测已被强制禁用。');
   assert.equal(f.window.vdb({description,userSettings:{userDataCollectionForceDisabled:false},plan,product:'Antigravity'}).props.description,description);
   const name='My  Agent $&';
   assert.equal(f.window.KNb({conversationId:'fixture',title:name,subtitle:'custom'}).props.children.props.children,'打开子智能体：'+name+' (custom)');
@@ -5692,7 +5747,7 @@ test('native navigator labels keep user messages and generated chapter titles ve
   assert.equal(Array.from(body[3].props.children[0].props.children).join(''),'1 / 2');
   const resources=Object.freeze([{type:2,forkable:true,label:'system'},{type:1,forkable:true,label:'My  Folder, and reuse Other'},{type:1,local:true,label:'Shared  $&  Folder'}]);
   const worktree=f.window.ejc({availableResources:resources,rawResources:[{type:{case:'google3',value:{forkType:2}}}]});
-  assert.equal(worktree.props.subtitle,'对话开始时自动创建新的 JJ 工作区, 创建工作树，来源：My  Folder, and reuse Other；复用：Shared  $&  Folder');
+  assert.equal(worktree.props.subtitle,'对话开始时自动创建新的 JJ 工作区；从 My  Folder, and reuse Other 创建工作树；复用 Shared  $&  Folder');
   assert.equal(f.window.ejc({availableResources:[],disabledSubtitle:'Worktree from My Folder'}).props.subtitle,'Worktree from My Folder');
   assert.equal(resources[1].label,'My  Folder, and reuse Other');
   f.uninstall()();
@@ -6033,13 +6088,13 @@ test('2.29 schedule choices translate in their owner while preserving native sel
   assert.equal(repeat.props.label,'每天');
   assert.deepEqual(Array.from(repeat.props.options,o=>o.value),['hourly','daily','weekdays','weekly','custom']);
   assert.deepEqual(Array.from(repeat.props.options,o=>o.label),['每小时','每天','每个工作日','每周','自定义…']);
-  assert.equal(time.props.label,'下午 1:30');
+  assert.equal(time.props.label,'13:30');
   assert.equal(time.props.value,'13:30');assert.equal(time.props.ariaLabel,'Time');
-  assert.equal(time.props.options.find(o=>o.value==='0:0').label,'上午 12:00');
+  assert.equal(time.props.options.find(o=>o.value==='0:0').label,'00:00');
   time.props.onChange('9:0');
   assert.equal(changed.hour,9);assert.equal(changed.minute,0);assert.equal(changed.repeat,'daily');
   assert.equal(state.hour,13);
-  assert.equal(nodes.find(n=>n.type==='span'&&n.props.children==='时间').props.className,'text-muted-foreground select-none');
+  assert.equal(nodes.find(n=>n.type==='span'&&n.props.children==='时间：').props.className,'text-muted-foreground select-none');
   const monthly=all(f.window.sKc({value:{...state,repeat:'monthly'},onChange}));
   assert.equal(monthly.find(n=>n.props.testId==='schedule-custom-unit').props.label,'月');
   const day=monthly.find(n=>n.props.testId==='schedule-day-of-month');
@@ -6156,8 +6211,8 @@ test('automation summaries localize both layouts while retaining native links an
     ? value.flatMap(items) : value?.props ? [value,...items(value.props.children)] : [value];
   const detail=(options={})=>f.window.automationDetails({...props,...options}).props.children[0];
   const text=node=>items(node).filter(item=>typeof item==='string').join('');
-  assert.equal(text(detail()),'每天上午 9 点在本机的 Settings $& 中使用 Gemini  $& 运行，继续同一对话。');
-  assert.equal(text(detail({continueRun:false,project:null,model:null})),'每天上午 9 点在本机运行。');
+  assert.equal(text(detail()),'每天上午 9 点 在本机（Settings $&）使用 Gemini  $& 运行，继续同一对话。');
+  assert.equal(text(detail({continueRun:false,project:null,model:null})),'每天上午 9 点 在本机运行。');
   assert.equal(detail({pipeline:true}).props.value,'Gemini  $& · 本机 · 继续同一对话');
   assert.equal(detail({pipeline:true,continueRun:false}).props.value,'Gemini  $& · 本机');
   const links=items(detail()).filter(item=>item?.props?.onClick);
@@ -6316,7 +6371,7 @@ test('current provider registry translates protocol-owned system notices without
   const body=value=>value.props.children.props.children.props.children.props;
   const result=render(step),display=body(result).renderInfo;
   assert.equal(title(result),'系统消息');
-  assert.equal(display.contentBlocks[0].block.value,`子代理 ${id} 已进入空闲状态。以下是它最近一次的回复：`+response);
+  assert.equal(display.contentBlocks[0].block.value,`子智能体 ${id} 已进入空闲状态。以下是它最近一次的回复：`+response);
   assert.equal(display.contentBlocks[0].block.value.slice(-response.length),response);
   assert.equal(display.contentBlocks[1],other);
   assert.notEqual(display,info);
@@ -6888,7 +6943,7 @@ test('credential dialogs translate their own text and preserve names, option val
   assert.equal(deleteButton.props.onClick,action);
 
   const [button,configuration] = f.window.credentialCard({label:name,missing:true,open:action}).props.children;
-  assert.equal(button.props.children,'添加环境变量');
+  assert.equal(button.props.children,'添加环境密钥');
   assert.equal(button.props.onClick,action);
   assert.equal(configuration.props.title.props.children,`配置 ${name}`);
 });
@@ -6957,4 +7012,262 @@ test('2.38 localizes native usage and sensitive confirmation controls while pres
   assert.equal(receipt[3].props.value,'Delete');
   assert.equal(receipt[4].props.label,'网站');
   assert.equal(receipt[4].props.value,host);
+});
+
+test('2.39 localizes string-concatenated formatters and updated confirmation/MCP/policy components', () => {
+  const strings = JSON.parse(fs.readFileSync(new URL('../runtime/translations.json', import.meta.url))).strings;
+  const f = nativeFixture({strings});
+  f.window.eval = source => f.evaluate(source);
+  f.evaluate(`
+    function path239(a) {
+      if (a.directoryPathUri) return "Listing "+a.directoryPathUri;
+      if (a.read_file) return "Reading "+a.read_file;
+      if (a.query) return "Searching "+a.query;
+      return "Editing "+a.path;
+    }
+    function retry239(b, a, fCount) {
+      var c = a > 0 && fCount > 0;
+      return b > 0 && c ? "Model unavailable, retrying in "+String(b)+"s (attempt "+String(a)+"/"+String(fCount)+")"
+        : b > 0 ? "Model unavailable, retrying in "+String(b)+"s"
+        : c ? "Model unavailable, retrying (attempt "+String(a)+"/"+String(fCount)+")"
+        : "Model unavailable, retrying";
+    }
+    function turnRange239({startIndex:a, endIndexExclusive:b}) {
+      a += 1;
+      return a === b ? "Turn "+String(a) : "Turns "+String(a)+"\\u2013"+String(b);
+    }
+    function val239(Z) {
+      if (Z.exitCode===0) return {status:"valid"};
+      var aa = Z.output || "";
+      Z.exitCode===-1 ? aa = "Validation timed out." : aa ||= "Exited with code "+String(Z.exitCode)+".";
+      return {status:"invalid", message:aa};
+    }
+    function greet239(a, b = 0) {
+      a = a.trim().split(/\\s+/)[0] ?? "";
+      switch ((b % 3 + 3) % 3) {
+        case 1: return a ? "Welcome back, "+a+". Where should we pick up?" : "Welcome back. Where should we pick up?";
+        default: return a ? "Hey "+a+", what should we build today?" : "Hey there, what should we build today?";
+      }
+    }
+    function greetHost239(hide, name, k) {
+      var h = "agy.homeGreeting.next";
+      var d = greet239(hide ? "" : name, k);
+      return A.createElement("div", {"data-testid":"home-greeting"}, A.createElement("h1", null, d));
+    }
+    function browserRole239(a){return(a=a?.trim())&&a.toLowerCase()!=="browser"?a:"Browser Use"}
+    function computerRole239(a){return(a=a?.trim())&&a.toLowerCase()!=="computer"?a:"Computer Use"}
+    function typedRole239(a,b){return a==="computer"?computerRole239(b):browserRole239(b)}
+    function msgRole239(kind,role){
+      var f={vetoed:false};
+      if(!f.vetoed)return{kind:kind==="computer"?"computer":"browser",resolvedRole:typedRole239(kind,role)};
+    }
+    function policy239({consent:a, appKey:b, onChoose:g}) {
+      var name = a?.name || b || "";
+      return [
+        a.canAlways && {id:"computer-app-policy-always", label:"Always allow "+name, onChoose:() => g("always")},
+        {id:"computer-app-policy-never", label:"Never allow "+name, onChoose:() => g("never")}
+      ].filter(Boolean);
+    }
+    function ConfirmHeader239({label, labelIcon, title}) { return A.createElement("header", null, label, title); }
+    function Confirm239({note, appName, confirmParkedOp}) {
+      var Da = "Agent note: "+note;
+      var za = appName ? "Open "+appName+" to review and allow this action." : "Open the desktop app to review and allow this action.";
+      return A.createElement("div", {"data-testid":"computer-confirmation-card"},
+        A.createElement(ConfirmHeader239, {label:"Confirmation", labelIcon:"computer", title:"Send"}),
+        A.createElement("span", null, "Verifying action\\u2026"),
+        A.createElement("p", null, za),
+        A.createElement("div", {"data-testid":"computer-confirmation-agent"}, Da),
+        A.createElement("button", {"data-testid":"computer-confirmation-take-over", onClick:() => confirmParkedOp("take_over")}, "I\\u2019ll enter it"),
+        A.createElement("button", {"data-testid":"computer-confirmation-deny", onClick:() => confirmParkedOp("deny")}, "Deny"),
+        A.createElement("button", {"data-testid":"computer-confirmation-approve", onClick:() => confirmParkedOp("approve")}, "Allow"));
+    }
+    function Receipt239({receipt, appLabel}) {
+      return A.createElement("div", null,
+        A.createElement("dl", null,
+          A.createElement("dt", null, "Target"), A.createElement("dd", null, "Send button"),
+          A.createElement("dt", null, "Message"), A.createElement("dd", null, "Hello")),
+        A.createElement("img", {"data-testid":"computer-confirmation-crop", src:receipt.cropDataUrl, alt:"Target preview in "+appLabel}),
+        A.createElement("p", null, "Enter credentials directly in "+appLabel+", then reply in chat."));
+    }
+    function DeleteMcp239({name, consequence = "This will remove it from your MCP configuration."}) {
+      return A.createElement("div", {"data-testid":"delete-mcp-modal"},
+        A.createElement("div", null, "Are you sure you want to delete ", A.createElement("strong", null, name), "?", " ", consequence));
+    }
+    function SidecarEmpty239({query}) {
+      return A.createElement("div", {"data-testid":"sidecars-view"},
+        query ? A.createElement("div", null, "No automations match \\u201c"+query+"\\u201d.") : A.createElement("p", null, "No automations yet"),
+        A.createElement("p", null, "Runs show up here."));
+    }
+  `);
+  f.install();
+
+  assert.equal(f.window.path239({query:'foo'}), '正在搜索 foo');
+  assert.equal(f.window.path239({read_file:'a.js'}), '正在读取 a.js');
+  assert.equal(f.window.retry239(5, 2, 3), '模型暂不可用，5 秒后重试（第 2/3 次尝试）');
+  assert.equal(f.window.retry239(0, 0, 0), '模型暂不可用，正在重试');
+  assert.equal(f.window.turnRange239({startIndex:0, endIndexExclusive:1}), '第 1 轮对话');
+  assert.equal(f.window.turnRange239({startIndex:1, endIndexExclusive:4}), '第 2–4 轮对话');
+  assert.equal(f.window.val239({exitCode:2, output:''}).message, '已退出，退出码为 2。');
+  assert.equal(f.window.val239({exitCode:2, output:'custom stderr'}).message, 'custom stderr');
+  assert.equal(f.window.greetHost239(false, 'Ada', 1).props.children.props.children, '欢迎回来，Ada。我们从哪里继续？');
+  assert.equal(f.window.greetHost239(true, 'Ada', 0).props.children.props.children, '嗨，今天我们来做点什么？');
+  assert.equal(f.window.msgRole239('computer', '').resolvedRole, '电脑操作');
+  assert.equal(f.window.msgRole239('browser', '').resolvedRole, '浏览器操作');
+  assert.equal(f.window.msgRole239('computer', 'Custom').resolvedRole, 'Custom');
+
+  const choices = f.window.policy239({consent:{name:'Safari', canAlways:true}, onChoose:()=>{}});
+  assert.equal(choices[0].label, '始终允许“Safari”');
+  assert.equal(choices[1].label, '禁止操作“Safari”');
+
+  const confirm = f.window.Confirm239({note:'clicking send', appName:'Antigravity', confirmParkedOp:()=>{}}).props.children;
+  assert.equal(confirm[0].props.label, '确认');
+  assert.equal(confirm[1].props.children, '正在验证操作…');
+  assert.equal(confirm[2].props.children, '请打开 Antigravity 查看并允许此操作。');
+  assert.equal(confirm[3].props.children, '智能体备注：clicking send');
+  assert.equal(confirm[4].props.children, '由我输入');
+  assert.equal(confirm[5].props.children, '拒绝');
+  assert.equal(confirm[6].props.children, '允许');
+
+  const receipt = f.window.Receipt239({receipt:{cropDataUrl:'data:image/mock', element:{role:'button', label:'Send'}}, appLabel:'Mail'}).props.children;
+  assert.equal(receipt[0].props.children[0].props.children, '目标');
+  assert.equal(receipt[0].props.children[2].props.children, '消息');
+  assert.equal(receipt[1].props.alt, 'Mail中button “Send”的截图');
+  assert.equal(receipt[2].props.children, '请直接在 Mail 中输入凭据，然后在对话中回复。');
+
+  const delMcp = f.window.DeleteMcp239({name:'my-mcp', consequence:'This deletes the server from your plugins and signs you out of it.'});
+  assert.deepEqual(Array.from(delMcp.props.children.props.children), [
+    '确定删除 ', delMcp.props.children.props.children[1], ' 吗？', '这将从你的插件中删除此服务器，并退出其账号登录。'
+  ]);
+
+  const empty = f.window.SidecarEmpty239({query:'daily'}).props.children;
+  assert.equal(empty[0].props.children, '未找到与“daily”匹配的自动化任务。');
+  const emptyNone = f.window.SidecarEmpty239({query:''}).props.children;
+  assert.equal(emptyNone[0].props.children, '暂无自动化任务');
+});
+
+test('installStatusFormatters exposes discoveredSymbols, verifies symbolCache, and notifies onMarketplaceQuery', () => {
+  const queries = [];
+  const f = nativeFixture();
+  f.evaluate(`
+    function running241(active) { const marker={toolSummary:active}; return active?"Running command":"Exploring"; }
+    function card241(props) { return A.createElement("div",{"data-testid":"customization-card","data-card-name":props.name},props.name); }
+    function catalog241({catalogEntries}) {
+      return A.createElement('div',{'data-testid':'customizations-marketplace'},
+        catalogEntries.map(e => A.createElement(card241,{search:{marketplace:'antigravity-plugins-official',id:e.id},name:e.name})));
+    }
+  `);
+  const installRaw = vm.runInContext(factorySource, vm.createContext(f.window));
+  const registered = [];
+  const cold = installRaw({
+    strings: {},
+    onMarketplaceQuery: () => queries.push('mp'),
+    register: (key, original, wrapper, kind, owner) => registered.push({key, original, wrapper, kind, owner}),
+  });
+  assert.equal(cold.cacheMismatch, false);
+  assert.equal(cold.count, 2);
+  assert.ok(cold.discoveredSymbols.functions.includes('running241'));
+  assert.ok(cold.discoveredSymbols.functions.includes('catalog241'));
+  assert.ok(cold.discoveredSymbols.uiMap.catalog241?.includes('official-marketplace-catalog'));
+
+  // Invoking marketplace adapter triggers onMarketplaceQuery
+  f.window.catalog241({catalogEntries:[{id:'antigravity-plugins-official/plugin/firebase',name:'Firebase'}]});
+  assert.equal(queries.length, 1);
+
+  // Restore hooks and verify warm replay with discoveredSymbols succeeds cleanly
+  for (const h of registered.reverse()) if ((h.owner || f.window)[h.key] === h.wrapper) (h.owner || f.window)[h.key] = h.original;
+  registered.length = 0;
+  const warm = installRaw({
+    strings: {},
+    symbolCache: cold.discoveredSymbols,
+    register: (key, original, wrapper, kind, owner) => registered.push({key, original, wrapper, kind, owner}),
+  });
+  assert.equal(warm.cacheMismatch, false);
+  assert.equal(warm.count, 2);
+  assert.equal(f.window.running241(true), '正在运行命令');
+
+  // Tampering a cached marker causes cacheMismatch === true
+  for (const h of registered.reverse()) if ((h.owner || f.window)[h.key] === h.wrapper) (h.owner || f.window)[h.key] = h.original;
+  const badCache = {
+    ...cold.discoveredSymbols,
+    mMap: { ...cold.discoveredSymbols.mMap, '"Running command"': ['catalog241'] },
+  };
+  const bad = installRaw({ strings: {}, symbolCache: badCache });
+  assert.equal(bad.cacheMismatch, true);
+});
+
+test('symbol cache lexLinks excludes unrelated memo hosts and preserves active memo chains on warm replay', () => {
+  const f = nativeFixture();
+  f.evaluate(`
+    const UnrelatedMemo241 = {
+      $$typeof: Symbol.for('react.memo'),
+      type: function UnrelatedInner() { return A.createElement('span', null, 'just some unrelated copy'); }
+    };
+    function UnrelatedHost241() {
+      return A.createElement(UnrelatedMemo241, null);
+    }
+    const RealLeafMemo241 = {
+      $$typeof: Symbol.for('react.memo'),
+      type: function RealLeafInner() {
+        return A.createElement('div', null,
+          A.createElement('button', null, null, 'Show JavaScript Result'),
+          A.createElement('p', null, 'No Javascript Result Output'));
+      }
+    };
+    const RealMidMemo241 = {
+      $$typeof: Symbol.for('react.memo'),
+      type: function RealMidInner() { return A.createElement(RealLeafMemo241, null); }
+    };
+    function RealHost241() {
+      return A.createElement(RealMidMemo241, null);
+    }
+    function GlobalJsResult241() {
+      return A.createElement('div', null,
+        A.createElement('button', null, null, 'Show JavaScript Result'),
+        A.createElement('p', null, 'No Javascript Result Output'));
+    }
+    var AliasToGlobal241 = GlobalJsResult241;
+    function UnrelatedAliasHost241() {
+      return A.createElement(AliasToGlobal241, null);
+    }
+  `);
+  const installRaw = vm.runInContext(factorySource, vm.createContext(f.window));
+  const registered = [];
+  const cold = installRaw({
+    strings: {},
+    register: (key, original, wrapper, kind, owner) => registered.push({key, original, wrapper, kind, owner}),
+  });
+  assert.equal(cold.cacheMismatch, false);
+  const coldCount = cold.count;
+  assert.ok(coldCount >= 2);
+  assert.ok(!cold.discoveredSymbols.lexLinks.some(([p]) => p === 'UnrelatedHost241'), 'unrelated memo host must be filtered out of lexLinks');
+  assert.ok(!cold.discoveredSymbols.lexLinks.some(([p]) => p === 'UnrelatedAliasHost241'), 'writable global alias host must not pollute lexLinks');
+  assert.ok(cold.discoveredSymbols.functions.includes('RealHost241'), 'root host of kept memo chain must be included in discovered functions');
+  assert.equal(cold.discoveredSymbols.lexLinks.length, 2);
+
+  // Restore hooks and replay warm with ONLY the cached functions & objects (simulating createCachedWindowSnapshot).
+  for (let i = registered.length - 1; i >= 0; i--) {
+    const h = registered[i];
+    if ((h.owner || f.window)[h.key] === h.wrapper) (h.owner || f.window)[h.key] = h.original;
+  }
+  registered.length = 0;
+  const cachedSnapshot = {
+    functions: cold.discoveredSymbols.functions.map(key => ({
+      key,
+      original: f.window[key],
+      source: Function.prototype.toString.call(f.window[key]),
+      isClass: false,
+      writable: true,
+    })),
+    objects: cold.discoveredSymbols.objects.map(key => ({ key, value: f.window[key] })),
+  };
+  const warm = installRaw({
+    strings: {},
+    windowSnapshot: cachedSnapshot,
+    symbolCache: cold.discoveredSymbols,
+    register: (key, original, wrapper, kind, owner) => registered.push({key, original, wrapper, kind, owner}),
+  });
+  assert.equal(warm.cacheMismatch, false, 'warm replay with cached subset must succeed without mismatch');
+  assert.equal(warm.count, coldCount);
+  const rendered = f.evaluate('RealLeafMemo241.type()');
+  assert.equal(rendered.props.children[0].props.children[1], '显示 JavaScript 结果');
 });

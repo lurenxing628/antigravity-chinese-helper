@@ -11,7 +11,7 @@ const translationSource = renderer.slice(start, end);
 const nativeHooksEnd = renderer.indexOf('  function patchText(', end);
 assert.ok(nativeHooksEnd > end, 'native dialog and menu hooks are present');
 const nativeHooksSource = renderer.slice(end, nativeHooksEnd);
-const restoreHooksSource = renderer.match(/for\(const hook of nativeMenuHooks\)\{[^\n]+\}/)?.[0];
+const restoreHooksSource = renderer.match(/for\(let i=nativeMenuHooks\.length-1;i>=0;i--\)\{[^\n]+\}/)?.[0];
 assert.ok(restoreHooksSource, 'the actual native hook restoration is present');
 
 function fixture(dictionary = {}, window) {
@@ -183,7 +183,7 @@ test('native dynamic notices preserve branch names, command labels, server ident
   const {translate}=fixture({});
   const cases=[
     ['Conflicts with "My  Command $&\nOther" (press Enter to replace)','与“My  Command $&\nOther”冲突（按 Enter 替换）'],
-    ['Conflict: also assigned to My  Command $&','快捷键冲突：也用于 My  Command $&'],
+    ['Conflict: also assigned to My  Command $&','快捷键冲突：已分配给 My  Command $&'],
     ['Pushed 2 commits to feature/My  Branch.$&.','已向 feature/My  Branch.$& 推送 2 个提交。'],
     ['Push 1 commit to origin/main','向 origin/main 推送 1 个提交'],
     ['MCP server "My  Server \"quoted\"" not found in the store.','未在商店中找到 MCP 服务器“My  Server \"quoted\"”。'],
@@ -192,7 +192,7 @@ test('native dynamic notices preserve branch names, command labels, server ident
     ['Shared with: A  Model, B“Model”','共用此额度：A  Model, B“Model”'],
     ['12 Comments','12 条评论'],
     ['For Google AI Ultra accounts, this setting is disabled.','对于 Google AI Ultra 账号，此设置已禁用。'],
-    ['Credentials expire in 2h 30m. Refresh credentials to keep this automation running','凭证将在 2小时 30分钟后过期。请刷新凭证，让此自动化继续运行'],
+    ['Credentials expire in 2h 30m. Refresh credentials to keep this automation running','凭据将在 2小时 30分钟 后过期。请刷新凭据，以保持此自动化正常运行'],
     ['Managed by the My  Task $& automation','由自动化 My  Task $& 管理']
   ];
   for(const [original,expected] of cases)assert.equal(translate(original),expected,original);
@@ -315,4 +315,158 @@ test('the Mac control HUD translates its new stop state and restores the button 
   assert.equal(buttonText.data, 'Allow again');
   assert.equal(tooltip, originalTooltip);
   assert.equal(document.documentElement.lang, 'en');
+});
+
+test('auxiliary disconnected view matches longer server-stopped sentence before shorter host template', () => {
+  const source = fs.readFileSync(new URL('../runtime/auxiliary-renderer.js', import.meta.url), 'utf8');
+  const dictionary = JSON.parse(fs.readFileSync(new URL('../runtime/translations.json', import.meta.url), 'utf8'));
+  const longText = {nodeType:3, data:'Agents keep running on prod-box unless its server stopped.', isConnected:true};
+  const shortText = {nodeType:3, data:'Agents keep running on prod-box.', isConnected:true};
+  const document = {
+    body:{}, documentElement:{lang:'en', getAttribute() { return this.lang; }},
+    querySelector: () => null,
+    querySelectorAll: () => [{childNodes:[longText]}, {childNodes:[shortText]}],
+  };
+  const install = vm.runInNewContext(source, {document, MutationObserver:class { observe() {} disconnect() {} }});
+  const helper = install('disconnected', dictionary);
+  assert.equal(longText.data, '只要服务器仍在运行，智能体就会继续在 prod-box 上工作。');
+  assert.equal(shortText.data, '智能体仍在 prod-box 上运行。');
+  helper.uninstall();
+  assert.equal(longText.data, 'Agents keep running on prod-box unless its server stopped.');
+  assert.equal(shortText.data, 'Agents keep running on prod-box.');
+});
+
+test('Updated time pattern localizes only time expressions and never hijacks non-time phrases', () => {
+  const {translate} = fixture({});
+  assert.equal(translate('Updated 5m ago'), '更新于 5 分钟前');
+  assert.equal(translate('Updated just now'), '更新于刚刚');
+  assert.equal(translate('Updated May 15, 2026'), '更新于 2026 年 5 月 15 日');
+  assert.equal(translate('Updated 3 files'), null);
+  assert.equal(translate('Updated 3d model'), null);
+});
+
+test('setStrings skips prefixed keys in exact index and translate short-circuits/caches misses safely', () => {
+  const dict = JSON.parse(fs.readFileSync(new URL('../runtime/translations.json', import.meta.url), 'utf8'));
+  const context = vm.createContext({dictionary: dict});
+  const f = vm.runInContext(`
+    let strings, translationIndex;
+    const nativeMenuHooks = [];
+    const projectPlaceholders = new Set(['No Project','Select Project','Select Workspace','New Workspace']);
+    ${translationSource}
+    setStrings(dictionary);
+    ({ translate, setStrings, getIndex: () => translationIndex });
+  `, context);
+
+  // exact index only stores unprefixed keys needing normalization (~33 instead of 11,159).
+  assert.ok(f.getIndex().exact.size < 100, `exact index should stay compact, got ${f.getIndex().exact.size}`);
+  // Chinese short-circuit skips unrelated CJK text while preserving the two Chinese thinking rules.
+  assert.equal(f.translate('已完成 3/6 步'), null);
+  assert.equal(f.translate('正在思考（5 秒）…'), '正在思考 5 秒…');
+  assert.equal(f.translate('正在使用浏览器 · 正在思考（3 秒）…'), '正在使用浏览器 · 正在思考 3 秒…');
+  // Pure digits/punctuation and >400-char non-dictionary strings short-circuit to null.
+  assert.equal(f.translate('123456'), null);
+  assert.equal(f.translate('2026-12-26 10:00:00'), null);
+  assert.equal(f.translate('Error: ' + 'x'.repeat(420)), null);
+  // Static dictionary matches still work even after short-circuit checks.
+  assert.equal(f.translate('Settings'), '设置');
+  assert.equal(f.translate('side-question:default-title'), '临时问题');
+
+  // Negative cache caps at 512 entries and clears on setStrings().
+  for (let i = 0; i < 600; i++) {
+    assert.equal(f.translate(`Unmatched label #${i}`), null);
+  }
+  assert.equal(f.getIndex().negativeCache.size, 512);
+  assert.equal(f.translate('Custom transient key'), null);
+  assert.ok(f.getIndex().negativeCache.has('Custom transient key'));
+  f.setStrings({ 'Custom transient key': '自定义临时词条' });
+  assert.equal(f.getIndex().negativeCache.size, 0);
+  assert.equal(f.translate('Custom transient key'), '自定义临时词条');
+});
+
+test('createWindowSnapshot skips built-in [native code] functions while capturing JS functions and objects', () => {
+  const snapshotMatch = renderer.match(/function createWindowSnapshot\(targetWindow\) \{[\s\S]*?\n  \}/);
+  assert.ok(snapshotMatch, 'createWindowSnapshot helper is present');
+  const createWindowSnapshot = vm.runInNewContext(`(${snapshotMatch[0]})`);
+  const fakeWindow = {
+    nativeBound: Array.prototype.push,
+    jsFunc: function myAdapter() { return 'hello'; },
+    jsClass: class MyWidget {},
+    objVal: { kind: 'message' },
+  };
+  fakeWindow.window = fakeWindow;
+  const snap = createWindowSnapshot(fakeWindow);
+  assert.deepEqual([...snap.functions.map(f => f.key)], ['jsFunc', 'jsClass']);
+  assert.equal(snap.functions[0].isClass, false);
+  assert.equal(snap.functions[1].isClass, true);
+  assert.deepEqual([...snap.objects.map(o => o.key)], ['objVal']);
+});
+
+test('setStrings tracks hasMarketplace and translate requests lazy marketplace loading once when absent', () => {
+  const requests = [];
+  const context = vm.createContext({
+    dictionary: { Settings: '设置' },
+    __aghRequestMarketplace: arg => requests.push(arg),
+  });
+  const f = vm.runInContext(`
+    let strings, translationIndex;
+    const nativeMenuHooks = [];
+    const projectPlaceholders = new Set(['No Project','Select Project','Select Workspace','New Workspace']);
+    ${translationSource}
+    setStrings(dictionary);
+    ({ translate, setStrings, getIndex: () => translationIndex });
+  `, context);
+
+  assert.equal(f.getIndex().hasMarketplace, false);
+  assert.equal(f.translate('Settings'), '设置');
+  assert.equal(requests.length, 0);
+
+  assert.equal(f.translate('marketplace:antigravity-plugins-official/plugin/firebase:name:Firebase'), null);
+  assert.deepEqual(requests, ['']);
+  // Subsequent queries do not re-trigger the binding.
+  assert.equal(f.translate('marketplace:antigravity-plugins-official/plugin/gdrive:name:Drive'), null);
+  assert.equal(requests.length, 1);
+
+  // Loading a dictionary that includes marketplace:* sets hasMarketplace = true and skips requests.
+  requests.length = 0;
+  f.setStrings({ 'marketplace:antigravity-plugins-official/plugin/firebase:name:Firebase': 'Firebase 插件' });
+  assert.equal(f.getIndex().hasMarketplace, true);
+  assert.equal(f.translate('marketplace:antigravity-plugins-official/plugin/firebase:name:Firebase'), 'Firebase 插件');
+  assert.equal(requests.length, 0);
+});
+
+test('requestMarketplaceIfNeeded does not lock when binding is missing or throws', () => {
+  const requests = [];
+  const context = vm.createContext({
+    dictionary: { Settings: '设置' },
+  });
+  const f = vm.runInContext(`
+    let strings, translationIndex;
+    const nativeMenuHooks = [];
+    const projectPlaceholders = new Set(['No Project','Select Project','Select Workspace','New Workspace']);
+    ${translationSource}
+    setStrings(dictionary);
+    ({ translate, setStrings });
+  `, context);
+
+  // Querying before __aghRequestMarketplace is attached must NOT lock out future fetches.
+  assert.equal(f.translate('marketplace:antigravity-plugins-official/plugin/firebase:name:Firebase'), null);
+  assert.equal(requests.length, 0);
+
+  // A throwing binding must reset marketplaceRequested so a later query can retry.
+  let throwOnce = true;
+  context.__aghRequestMarketplace = arg => {
+    if (throwOnce) {
+      throwOnce = false;
+      throw new Error('transient binding failure');
+    }
+    requests.push(arg);
+  };
+  assert.equal(f.translate('marketplace:antigravity-plugins-official/plugin/firebase:name:Firebase'), null);
+  assert.equal(requests.length, 0);
+
+  // Next query succeeds and latches once.
+  assert.equal(f.translate('marketplace:antigravity-plugins-official/plugin/gdrive:name:Drive'), null);
+  assert.deepEqual(requests, ['']);
+  assert.equal(f.translate('marketplace:antigravity-plugins-official/plugin/gdocs:name:Docs'), null);
+  assert.equal(requests.length, 1);
 });

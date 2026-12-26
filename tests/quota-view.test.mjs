@@ -125,7 +125,7 @@ test('subagent context is unavailable without its bridge and its keyboard events
   for (const name of ['input', 'apply', 'reset']) {
     assert.equal(f.element(`subagent-context-${name}`).disabled, true);
   }
-  assert.equal(f.element('subagent-context-status').textContent, '子代理上下文服务未连接');
+  assert.equal(f.element('subagent-context-status').textContent, '子智能体上下文服务未连接');
   for (const type of ['keydown', 'keyup', 'keypress']) {
     const event = f.element('subagent-context-input').emit(type, {key:'Enter', bubbles:true});
     assert.equal(event.propagationStopped, true, `${type} does not reach the chat composer`);
@@ -255,20 +255,20 @@ test('open countdowns follow minute boundaries, stop when closed, and never clai
   const f = fixture(new Date(2026, 9, 22, 12, 0, 10).getTime()); t.after(() => f.view.dispose());
   f.view.update({fiveHourQuota:{remainingFraction:.4, resetAtMs:new Date(2026, 9, 22, 12, 3).getTime()}});
   f.open('five-hour');
-  assert.equal(f.row('five-hour', '恢复时间'), '12:03（3分后）');
+  assert.equal(f.row('five-hour', '恢复时间'), '12:03（3 分钟后）');
   assert.equal(f.timers.size, 1);
   f.advance(50000);
-  assert.equal(f.row('five-hour', '恢复时间'), '12:03（2分后）');
+  assert.equal(f.row('five-hour', '恢复时间'), '12:03（2 分钟后）');
   f.close('five-hour');
   assert.equal(f.timers.size, 0);
   f.advance(60000);
-  assert.equal(f.row('five-hour', '恢复时间'), '12:03（2分后）', 'hidden text is not periodically rewritten');
+  assert.equal(f.row('five-hour', '恢复时间'), '12:03（2 分钟后）', 'hidden text is not periodically rewritten');
   f.open('five-hour');
-  assert.equal(f.row('five-hour', '恢复时间'), '12:03（1分后）', 'reopening recomputes from the current clock');
+  assert.equal(f.row('five-hour', '恢复时间'), '12:03（1 分钟后）', 'reopening recomputes from the current clock');
   f.click('five-hour'); f.close('five-hour');
   assert.equal(f.timers.size, 1, 'a pinned card stays live after the pointer leaves');
   f.advance(60000);
-  assert.equal(f.row('five-hour', '恢复时间'), '12:03（已到重置时间）');
+  assert.equal(f.row('five-hour', '恢复时间'), '12:03（已到恢复时间）');
   assert.equal(f.row('five-hour', '剩余比例'), '40%', 'only a new quota response can change remaining quota');
   assert.equal(f.timers.size, 0, 'an expired timestamp does not keep scheduling');
 });
@@ -337,4 +337,74 @@ test('disabled context controls leave only native usage and quota displays', t =
   assert.equal(f.row('context','当前已用上下文'), '128.00K');
   assert.equal(f.row('context','压缩阈值'), '512.00K');
   assert.equal(f.row('context','使用比例'), '25%');
+});
+
+test('horizontal progress bar pills render label, percentage, GPU scaleX transform, color tone, and hide bar when empty', t => {
+  const elements = [];
+  const window = new Element('window');
+  window.ResizeObserver = class { observe() {} disconnect() {} };
+  window.setTimeout = () => 1;
+  window.clearTimeout = () => {};
+  const document = new Element('document');
+  document.defaultView = window;
+  document.documentElement = {clientWidth:1200, clientHeight:800};
+  document.createElement = tag => { const el = new Element(tag); elements.push(el); return el; };
+  document.createElementNS = (_ns, tag) => { const el = new Element(tag); elements.push(el); return el; };
+  const view = vm.runInNewContext(viewSource, {Date})(document, {}, {contextOverridesEnabled:false});
+  t.after(() => view.dispose());
+
+  const ringButton = key => elements.find(el => el.dataset.ring === key);
+  const badgeOf = key => ringButton(key).children.find(el => el.className === 'ring-badge').textContent;
+  const percentageOf = key => ringButton(key).children.find(el => el.className === 'percentage').textContent;
+  const barFillOf = key => ringButton(key).children.find(el => el.className === 'bar-track').children.find(el => el.className === 'bar-fill');
+
+  // No SVG / circle elements created for the three bottom-bar pills
+  for (const key of ['context', 'five-hour', 'weekly']) {
+    const descendants = [];
+    const visit = node => { for (const c of node.children ?? []) { descendants.push(c); visit(c); } };
+    visit(ringButton(key));
+    assert.equal(descendants.some(el => el.tagName === 'SVG' || el.tagName === 'CIRCLE'), false, `${key} pill must not contain SVG rings`);
+    assert.equal(percentageOf(key), '—');
+    assert.equal(barFillOf(key).getAttribute('hidden'), '');
+    assert.equal(barFillOf(key).style.transform, 'scaleX(0)');
+  }
+  assert.deepEqual(['context', 'five-hour', 'weekly'].map(badgeOf), ['上下文', '5h', '7d']);
+
+  view.update({
+    used: 460800,
+    maxContext: 512000,
+    compactionReference: 512000,
+    modelCapacity: 1048576,
+    fiveHourQuota: {remainingFraction: 0.2, resetAtMs: Date.now() + 3600000},
+    weeklyQuota: {remainingFraction: 0.8, resetAtMs: Date.now() + 86400000},
+  });
+
+  assert.equal(percentageOf('context'), '90%');
+  assert.equal(barFillOf('context').getAttribute('data-tone'), 'red');
+  assert.equal(barFillOf('context').getAttribute('hidden'), null);
+  assert.equal(barFillOf('context').style.transform, 'scaleX(0.9)');
+
+  assert.equal(percentageOf('five-hour'), '20%');
+  assert.equal(barFillOf('five-hour').getAttribute('data-tone'), 'yellow');
+  assert.equal(barFillOf('five-hour').getAttribute('hidden'), null);
+  assert.equal(barFillOf('five-hour').style.transform, 'scaleX(0.2)');
+
+  assert.equal(percentageOf('weekly'), '80%');
+  assert.equal(barFillOf('weekly').getAttribute('data-tone'), 'green');
+  assert.equal(barFillOf('weekly').getAttribute('hidden'), null);
+  assert.equal(barFillOf('weekly').style.transform, 'scaleX(0.8)');
+
+  // Clearing quota hides bar fill and resets scaleX(0)
+  view.update({
+    used: null,
+    maxContext: 512000,
+    compactionReference: 512000,
+    fiveHourQuota: {remainingFraction: null, resetAtMs: null},
+    weeklyQuota: {remainingFraction: 0.8, disabled: true, resetAtMs: Date.now() + 86400000},
+  });
+  for (const key of ['context', 'five-hour', 'weekly']) {
+    assert.equal(percentageOf(key), '—');
+    assert.equal(barFillOf(key).getAttribute('hidden'), '');
+    assert.equal(barFillOf(key).style.transform, 'scaleX(0)');
+  }
 });

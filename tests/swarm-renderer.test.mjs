@@ -237,7 +237,7 @@ test('GIF preview follows the native popup export and preserves the download', a
 
 test('Swarm UI projection follows native updates, protects data, refreshes and restores cleanly', async () => {
   const f = fixture(), api = f.install(dictionary);
-  assert.equal(api.version, '0.3.48');
+  assert.equal(api.version, '0.3.50');
   assert.equal(f.document.title, '协作群');
   assert.equal(f.elements.tab.textContent, '留言板');
   assert.equal(f.elements.tab.getAttribute('data-tab'), 'feed');
@@ -385,8 +385,8 @@ test('Swarm UI projection follows native updates, protects data, refreshes and r
   assert.deepEqual([boardAuthor.textContent,boardRecipient.textContent,incomingAuthor.textContent,incomingRecipient.textContent],
     ['@协调员','@fix-b1-r2','@fix-b1-r2','@协调员'], 'both Board header directions share the native member alias');
   assert.deepEqual([replayAuthor.textContent,replayRecipient.textContent],['fix-b1-r2','@协调员']);
-  assert.equal(outgoing.getAttribute('aria-label'),'协调员 发给 fix-b1-r2, 12:00');
-  assert.equal(incoming.getAttribute('aria-label'),'fix-b1-r2 发给 协调员, 12:01');
+  assert.equal(outgoing.getAttribute('aria-label'),'协调员 发给 fix-b1-r2，12:00');
+  assert.equal(incoming.getAttribute('aria-label'),'fix-b1-r2 发给 协调员，12:01');
   assert.equal(bodyMention.getAttribute('title'),'协调员 · 等待中');
   assert.equal(citation.getAttribute('title'),'跳转到 #71（协调员）');
   assert.equal(systemMeta.getAttribute('title'),'#73 · 协调员 · 12:02');
@@ -539,7 +539,7 @@ test('Swarm history keeps loading, retry, search and missing-post feedback in Ch
   ]);
   banner.textContent = 'Show 1 earlier post (21 older)';
   await f.mutate([]);
-  assert.equal(banner.textContent,'加载前 1 条留言（共 21 条较早留言）');
+  assert.equal(banner.textContent,'显示更早的 1 条留言（还有 21 条）');
   api.uninstall();
   assert.equal(banner.textContent,'Show 1 earlier post (21 older)');
 });
@@ -582,4 +582,358 @@ test('hive graph translates fixed roles, progress and legends while preserving c
   assert.equal(other.textContent,'Other');
   assert.equal(userCell.textContent,'Other · 1/1 done · @s2-od-1');
   assert.equal(count.textContent,'4 of 125 done');
+});
+
+test('early document-start bootstrap translates before DOMContentLoaded, hooks SwarmHive.map, and cleans up if uninstalled early', async () => {
+  const e = (tag, attrs, ...children) => new Element(tag, attrs, children);
+  const title = e('title', {}, 'Swarm');
+  const head = e('head', {}, title);
+  const body = e('body', {});
+  const html = e('html', { lang: 'en' }, head, body);
+  const listeners = new Map();
+  const doc = {
+    nodeType: nodeTypes.DOCUMENT_NODE,
+    readyState: 'loading',
+    documentElement: html,
+    head,
+    body,
+    querySelector: selector => html.matches(selector) ? html : html.querySelector(selector),
+    querySelectorAll: selector => [...(html.matches(selector) ? [html] : []), ...html.querySelectorAll(selector)],
+    getElementById: id => html.querySelector('#' + id),
+    addEventListener(type, fn) {
+      if (!listeners.has(type)) listeners.set(type, new Set());
+      listeners.get(type).add(fn);
+    },
+    removeEventListener(type, fn) { listeners.get(type)?.delete(fn); },
+  };
+  const observers = [];
+  let takeRecordsCalls = 0;
+  class MutationObserver {
+    constructor(callback) { this.callback = callback; observers.push(this); }
+    observe(target, options) { this.target = target; this.options = options; this.connected = true; }
+    disconnect() { this.connected = false; }
+    takeRecords() { takeRecordsCalls++; return []; }
+  }
+  const location = { protocol: 'plugin:', hostname: 'swarm--swarm_board-999', pathname: '/' };
+  const window = { document: doc, location };
+  window.window = window; doc.defaultView = window;
+  const install = vm.runInNewContext(source, {
+    window, document: doc, location, Node: nodeTypes, MutationObserver, queueMicrotask, setTimeout, clearTimeout,
+  });
+
+  // Installed at document-start before sidecar, #loading, #board, #empty or SwarmHive exist.
+  const api = install(dictionary);
+  assert.ok(api, 'early boot must arm during loading');
+  assert.equal(html.getAttribute('lang'), 'zh-CN');
+  assert.equal(observers.length, 1);
+
+  // Simulate preload.js + HTML parser finishing #loading, #board, #empty while still loading.
+  window.sidecar = {};
+  const loading = e('div', { id: 'loading', 'data-testid': 'swarm-loading' }, e('p', { class: 'loading-caption' }, 'Swarm'));
+  const tab = e('button', { id: 'tabbtn-feed' }, 'Board');
+  const board = e('div', { id: 'board', 'data-testid': 'swarm-board' }, tab);
+  const empty = e('section', { id: 'empty', 'data-testid': 'swarm-empty-state' });
+  body.append(loading, board, empty);
+  observers[0].callback([{ type: 'childList', target: body, addedNodes: [loading, board, empty] }]);
+
+  // Already translated synchronously before DOMContentLoaded / first paint!
+  assert.equal(title.textContent, '协作群');
+  assert.equal(tab.textContent, '留言板');
+  assert.ok(takeRecordsCalls > 0, 'scan must discard its own mutations via takeRecords');
+
+  // Simulate hive.js defining SwarmHive with map() just before DOMContentLoaded.
+  let mapped = 0;
+  const hiveWrap = e('div', { id: 'hive' });
+  board.append(hiveWrap);
+  window.SwarmHive = {
+    update() {},
+    map(snap, el) {
+      mapped++;
+      el.append(e('span', { class: 'hv-nm' }, 'coordinator'));
+    },
+  };
+  doc.readyState = 'interactive';
+  for (const fn of [...(listeners.get('DOMContentLoaded') ?? [])]) fn();
+  await nextTurn();
+
+  // Trigger map() and confirm the hook captured snapshot and translated the rendered hive node.
+  window.SwarmHive.map({ members: [{ name: 'coordinator', role: 'coordinator' }], messages: [] }, hiveWrap);
+  await nextTurn();
+  assert.equal(mapped, 1);
+  assert.equal(hiveWrap.textContent, '协调员');
+
+  api.uninstall();
+  assert.equal(html.getAttribute('lang'), 'en');
+  assert.equal(tab.textContent, 'Board');
+  assert.ok(observers.every(o => !o.connected));
+
+  // Uninstalling while still in loading state must cleanly cancel boot listeners/observers.
+  const body2 = e('body', {});
+  const html2 = e('html', { lang: 'en' }, e('head', {}, e('title', {}, 'Swarm')), body2);
+  const listeners2 = new Map();
+  const doc2 = {
+    nodeType: nodeTypes.DOCUMENT_NODE, readyState: 'loading', documentElement: html2, body: body2,
+    querySelector: s => html2.querySelector(s), querySelectorAll: s => html2.querySelectorAll(s), getElementById: id => html2.querySelector('#' + id),
+    addEventListener(type, fn) { if (!listeners2.has(type)) listeners2.set(type, new Set()); listeners2.get(type).add(fn); },
+    removeEventListener(type, fn) { listeners2.get(type)?.delete(fn); },
+  };
+  const win2 = { document: doc2, location };
+  win2.window = win2; doc2.defaultView = win2;
+  const install2 = vm.runInNewContext(source, {
+    window: win2, document: doc2, location, Node: nodeTypes, MutationObserver, queueMicrotask, setTimeout, clearTimeout,
+  });
+  const api2 = install2(dictionary);
+  assert.ok(api2);
+  api2.uninstall();
+  assert.equal(html2.getAttribute('lang'), 'en');
+  assert.equal(listeners2.get('DOMContentLoaded')?.size ?? 0, 0);
+  assert.equal(listeners2.get('readystatechange')?.size ?? 0, 0);
+});
+
+test('incremental MutationObserver scan skips unrelated #feed subtree for O(1) updates', async () => {
+  const f = fixture();
+  const e = (tag, attrs, ...children) => new Element(tag, attrs, children);
+  const feed = f.document.getElementById('feed');
+  // Populate #feed with many markdown-like nodes.
+  for (let i = 0; i < 60; i++) {
+    feed.append(e('article', { class: 'msg', 'data-seq': String(i + 1) }, e('div', { class: 'msg-body' }, e('code', {}, 'snippet ' + i))));
+  }
+  const ov = e('section', { id: 'tab-overview' }, e('div', { id: 'ov-plain' }));
+  const mem = e('section', { id: 'tab-members' });
+  const graphTab = e('section', { id: 'tab-graph' }, e('div', { id: 'hive' }));
+  const chip = e('span', { class: 'o2-pchip' }, '2 active');
+  ov.children[0].append(chip);
+  f.elements.board.append(ov, mem, graphTab);
+
+  const api = f.install(dictionary);
+  assert.equal(chip.textContent, '2 个正在执行');
+
+  // Spy on feed.querySelectorAll to prove unrelated mutations never touch #feed.
+  let feedQsaCalls = 0;
+  const origFeedQsa = feed.querySelectorAll.bind(feed);
+  feed.querySelectorAll = (...args) => { feedQsaCalls++; return origFeedQsa(...args); };
+
+  chip.childNodes[0].data = '7 active';
+  await f.mutate([{ type: 'characterData', target: chip.childNodes[0] }]);
+  assert.equal(chip.textContent, '7 个正在执行');
+  assert.equal(feedQsaCalls, 0, 'an overview mutation must never scan #feed');
+
+  f.elements.live.childNodes[0].data = 'Reconnecting';
+  await f.mutate([{ type: 'characterData', target: f.elements.live.childNodes[0] }]);
+  assert.equal(f.elements.live.textContent, '重新连接');
+  assert.equal(feedQsaCalls, 0, 'a header status mutation must never scan #feed');
+
+  api.uninstall();
+});
+
+test('SwarmHive.update with fresh polled snapshot and unchanged metadata skips #feed rescan', async () => {
+  const f = fixture();
+  const e = (tag, attrs, ...children) => new Element(tag, attrs, children);
+  const feed = f.document.getElementById('feed');
+  for (let i = 0; i < 120; i++) {
+    feed.append(e('article', { class: 'msg', 'data-seq': String(i + 1) },
+      e('header', { class: 'msg-head' }, e('span', { class: 'msg-author' }, '@coordinator')),
+      e('div', { class: 'msg-body' }, 'Message body ' + i)));
+  }
+  const ovStatusBadge = e('span', { class: 'badge' }, 'Live');
+  const ovStatus = e('div', { id: 'ov-status' }, ovStatusBadge);
+  const ovLabelText = e('span', { class: 'ov-label-text' }, 'Board');
+  const ovLabel = e('div', { id: 'ov-label' }, ovLabelText);
+  const ovSystem = e('div', { id: 'ov-system' });
+  const ovPlain = f.document.getElementById('ov-plain');
+  const chip = e('span', { class: 'o2-pchip' }, '2 active');
+  ovPlain.append(chip);
+  const ovTab = e('section', { id: 'tab-overview' }, ovStatus, ovLabel, ovSystem);
+  const memTab = e('section', { id: 'tab-members' });
+  const graphTab = e('section', { id: 'tab-graph' }, e('div', { id: 'hive' }));
+  // Move #ov-plain inside #tab-overview as in real DOM.
+  f.elements.board.childNodes = f.elements.board.childNodes.filter(n => n !== ovPlain);
+  ovTab.append(ovPlain);
+  f.elements.board.append(ovTab, memTab, graphTab);
+
+  // Simulate SwarmHive.update mutating #ov-plain and #ov-status with a fresh JSON.parse snapshot each poll.
+  f.window.SwarmHive.update = (snap, container) => {
+    if (container === ovPlain) {
+      chip.textContent = `${snap.activeCount} active`;
+      ovStatusBadge.textContent = snap.badge;
+    }
+  };
+
+  const api = f.install(dictionary);
+  const makeSnap = (activeCount, badge, overrides = {}) => ({
+    id: 'swarm-1',
+    title: 'Perf Swarm',
+    source: { label: 'Local', error: '' },
+    members: [
+      { name: 'coordinator', role: 'coordinator', status: 'waiting', killed: false, local: true },
+      { name: 'worker-1', role: 'worker', status: 'working', killed: false, local: true },
+    ],
+    messages: [{ seq: 1, agent: 'coordinator', text: 'hello' }],
+    view: { json: { version: 1, workstreams: [] } },
+    activeCount,
+    badge,
+    ...overrides,
+  });
+
+  // First snapshot establishes baseline metadata (performs full scan once).
+  f.window.SwarmHive.update(makeSnap(3, 'Live'), ovPlain);
+  await nextTurn();
+  assert.equal(chip.textContent, '3 个正在执行');
+  assert.equal(ovStatusBadge.textContent, '实时');
+
+  // Spy on #feed.querySelectorAll for subsequent polled snapshots with unchanged metadata.
+  let feedQsaCalls = 0;
+  const origFeedQsa = feed.querySelectorAll.bind(feed);
+  feed.querySelectorAll = (...args) => { feedQsaCalls++; return origFeedQsa(...args); };
+
+  // Repeated polls create brand-new snapshot objects with identical metadata.
+  f.window.SwarmHive.update(makeSnap(5, 'Reconnecting'), ovPlain);
+  await nextTurn();
+  assert.equal(chip.textContent, '5 个正在执行');
+  assert.equal(ovStatusBadge.textContent, '重新连接');
+  assert.equal(feedQsaCalls, 0, 'unchanged-metadata SwarmHive.update(snap, #ov-plain) must never scan #feed');
+
+  f.window.SwarmHive.update(makeSnap(8, 'Live'), ovPlain);
+  await nextTurn();
+  assert.equal(chip.textContent, '8 个正在执行');
+  assert.equal(ovStatusBadge.textContent, '实时');
+  assert.equal(feedQsaCalls, 0, 'repeated polls must continue skipping #feed');
+
+  // When metadata actually changes (e.g. coordinator role changes), full scan updates #feed too.
+  f.window.SwarmHive.update(makeSnap(8, 'Live', {
+    members: [
+      { name: 'coordinator', role: 'worker', status: 'waiting', killed: false, local: true },
+      { name: 'worker-1', role: 'worker', status: 'working', killed: false, local: true },
+    ],
+  }), ovPlain);
+  await nextTurn();
+  assert.ok(feedQsaCalls > 0, 'metadata change must trigger full scan including #feed');
+
+  api.uninstall();
+});
+
+test('Swarm progress tooltip localizes X of Y done and duration localizes single-unit intervals', async () => {
+  const f = fixture();
+  const e = (tag, attrs, ...children) => new Element(tag, attrs, children);
+  const progOf = e('span', { class: 'o2-tprog', title: '3 of 5 done' }, '3 of 5');
+  const progSlash = e('span', { class: 'o2-tprog', title: '3/5 done' }, '3/5');
+  const replayDur = e('span', { id: 'replay-label' }, 'over 5m');
+  const replayHours = e('b', {}, 'over 2h');
+  replayDur.append(replayHours);
+  f.elements.board.append(progOf, progSlash, replayDur);
+
+  const dict = JSON.parse(fs.readFileSync(new URL('../runtime/translations.json', import.meta.url), 'utf8'));
+  const api = f.install(dict);
+  assert.equal(progOf.getAttribute('title'), '3 / 5 已完成');
+  assert.equal(progSlash.getAttribute('title'), '3 / 5 已完成');
+  assert.equal(replayDur.childNodes[0].data, '持续 5 分钟');
+  assert.equal(replayHours.textContent, '持续 2 小时');
+  api.uninstall();
+  assert.equal(progOf.getAttribute('title'), '3 of 5 done');
+  assert.equal(replayDur.childNodes[0].data, 'over 5m');
+  assert.equal(replayHours.textContent, 'over 2h');
+});
+
+test('first load avoids double #feed scan, member/view/removal updates skip #feed, and leaf #id updates stay O(1)', async () => {
+  const f = fixture();
+  const e = (tag, attrs, ...children) => new Element(tag, attrs, children);
+  const feed = f.document.getElementById('feed');
+  // Start with an empty #feed (fresh boot before app.js renders messages).
+  feed.childNodes = [];
+  const ovStatusBadge = e('span', { class: 'badge' }, 'Live');
+  const ovStatus = e('div', { id: 'ov-status' }, ovStatusBadge);
+  const ovPlain = f.document.getElementById('ov-plain');
+  const chip = e('span', { class: 'o2-pchip' }, '1 active');
+  ovPlain.append(chip);
+  const ovTab = e('section', { id: 'tab-overview' }, ovStatus);
+  const memTab = e('section', { id: 'tab-members' });
+  const graphTab = e('section', { id: 'tab-graph' }, e('div', { id: 'hive' }));
+  const agentsEl = e('div', { id: 'agents' });
+  f.elements.board.childNodes = f.elements.board.childNodes.filter(n => n !== ovPlain);
+  ovTab.append(ovPlain);
+  f.elements.board.append(ovTab, memTab, graphTab, agentsEl);
+
+  f.window.SwarmHive.update = (snap, container) => {
+    if (container === ovPlain) {
+      chip.textContent = `${snap.members.length} active`;
+      ovStatusBadge.textContent = snap.badge || 'Live';
+    }
+  };
+
+  const api = f.install(dictionary);
+
+  let feedBucketQsaCalls = 0;
+  const origFeedQsa = feed.querySelectorAll.bind(feed);
+  feed.querySelectorAll = (sel, ...args) => {
+    if (typeof sel === 'string' && sel.includes('#feed')) feedBucketQsaCalls++;
+    return origFeedQsa(sel, ...args);
+  };
+
+  // First load: app.js renders #feed and synchronously calls SwarmHive.update(snap, #ov-plain).
+  const msg1 = e('article', { class: 'msg', 'data-seq': '1' },
+    e('header', { class: 'msg-head' }, e('span', { class: 'msg-author' }, '@coordinator')),
+    e('div', { class: 'msg-body' }, 'Hello'));
+  let msg1QsaCalls = 0;
+  const origMsg1Qsa = msg1.querySelectorAll.bind(msg1);
+  msg1.querySelectorAll = (sel, ...args) => {
+    if (typeof sel === 'string' && sel.includes('#feed')) msg1QsaCalls++;
+    return origMsg1Qsa(sel, ...args);
+  };
+  feed.append(msg1);
+  const baseSnap = {
+    id: 'swarm-perf',
+    title: 'Perf',
+    source: { label: 'Local', error: '' },
+    members: [
+      { name: 'coordinator', role: 'coordinator', status: 'waiting', killed: false, local: true },
+      { name: 'worker-1', role: 'worker', status: 'working', killed: false, local: true },
+    ],
+    messages: [{ seq: 1, agent: 'coordinator', text: 'Hello' }],
+    view: { json: { version: 1, workstreams: [] } },
+    badge: 'Live',
+  };
+  f.window.SwarmHive.update(baseSnap, ovPlain);
+  await f.mutate([{ type: 'childList', target: feed, addedNodes: [msg1], removedNodes: [] }]);
+  assert.equal(msg1.querySelector('.msg-author').textContent, '@协调员');
+  assert.equal(chip.textContent, '2 个正在执行');
+  assert.equal(feedBucketQsaCalls, 0, 'first load must only scan the newly added message root, not rescan all of #feed');
+  assert.equal(msg1QsaCalls, 1, 'newly added message must be scanned exactly once on first load');
+
+  // Adding a new worker (member count changes, coordinator role unchanged) must NOT rescan #feed.
+  const withWorker2 = {
+    ...baseSnap,
+    members: [
+      ...baseSnap.members,
+      { name: 'worker-2', role: 'worker', status: 'working', killed: false, local: true },
+    ],
+    badge: 'Reconnecting',
+  };
+  f.window.SwarmHive.update(withWorker2, ovPlain);
+  await nextTurn();
+  assert.equal(chip.textContent, '3 个正在执行');
+  assert.equal(ovStatusBadge.textContent, '重新连接');
+  assert.equal(feedBucketQsaCalls, 0, 'worker join/leave must never rescan #feed');
+
+  // Switching view.json presence or source metadata must NOT rescan #feed.
+  f.window.SwarmHive.update({ ...withWorker2, view: null, source: { label: 'Remote', error: '' } }, ovPlain);
+  await nextTurn();
+  assert.equal(feedBucketQsaCalls, 0, 'view/source change must never rescan #feed');
+
+  // Pure removal childList mutation must NOT trigger a full scan of #feed.
+  const tempBadge = e('span', {}, 'temp');
+  agentsEl.append(tempBadge);
+  agentsEl.childNodes = [];
+  await f.mutate([{ type: 'childList', target: agentsEl, addedNodes: [], removedNodes: [tempBadge] }]);
+  assert.equal(feedBucketQsaCalls, 0, 'pure removedNodes childList mutation must never trigger a full #feed scan');
+
+  // Leaf ID-tagged update (#live-label) resolves via O(1) idTextRules without 70+ matches() calls.
+  let liveMatchesCalls = 0;
+  const origLiveMatches = f.elements.live.matches.bind(f.elements.live);
+  f.elements.live.matches = sel => { liveMatchesCalls++; return origLiveMatches(sel); };
+  f.elements.live.childNodes[0].data = 'Reconnecting';
+  await f.mutate([{ type: 'characterData', target: f.elements.live.childNodes[0] }]);
+  assert.equal(f.elements.live.textContent, '重新连接');
+  assert.ok(liveMatchesCalls <= 5, `expected <= 5 matches() calls on leaf #live-label (vs 70+ before), got ${liveMatchesCalls}`);
+
+  api.uninstall();
 });

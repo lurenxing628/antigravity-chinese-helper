@@ -853,7 +853,7 @@ test('an unknown backend default does not prevent removing a saved context overr
   assert.equal(await f.setLimit(null), true);
   assert.equal(f.snapshot().contextSetting.customLimit, null);
   assert.equal(Object.keys(f.storage).length, 0);
-  assert.match(f.snapshot().contextSetting.message, /默认额度未知/);
+  assert.match(f.snapshot().contextSetting.message, /默认上下文上限未知/);
   const request = {cascadeId:'A',cascadeConfig:{plannerConfig:{planModel:model}}};
   await f.client.sendUserCascadeMessage(request);
   assert.equal(f.calls.sent.at(-1).request, request, 'an unknown default is never invented or allowed to block sending');
@@ -998,4 +998,73 @@ test('disabled context overrides ignore saved budgets and preserve native sends 
     assert.equal(f.calls.sent.at(-1).request, request);
     assert.equal(request.cascadeConfig.checkpointConfig, undefined);
   }
+});
+
+test('unrelated summaryStore updates skip redundant updates while descendant changes still wake sync', async t => {
+  const summary = (notFullyIdle, stepCount, seconds) => ({
+    trajectoryId:'t-child', stepCount, notFullyIdle, lastModifiedTime:{seconds, nanos:0}
+  });
+  const f = fixture(state('A', 1), {
+    childStates:{child:state('child', 1, {trajectoryId:'t-child', fullyIdle:true})},
+    byParent:{A:{child:true}},
+    summaries:{child:summary(false, 1, 1)},
+    metadata:({cascadeId, generatorMetadataOffset:offset}) => {
+      if (cascadeId === 'A') return {generatorMetadata:[record(0, {usage:usage(100, 20, 10)})].slice(offset)};
+      return {generatorMetadata:[record(0, {usage:usage(50, 10, 5), ttftMs:1000, streamingMs:1000})].slice(offset)};
+    },
+  });
+  t.after(() => f.controller.dispose());
+  f.mount(); await settle();
+  assert.equal(f.snapshot().subagentMetrics.outputTokens, 10);
+
+  const updatesBefore = f.view.updates.length;
+  const metaCallsBefore = f.calls.metadata.length;
+  const statusBefore = f.controller.status();
+  f.setSummary('unrelated', summary(true, 99, 99));
+  f.setParents({A:{child:true}, unrelated:{otherChild:true}});
+  await settle();
+  assert.equal(f.view.updates.length, updatesBefore);
+  assert.equal(f.calls.metadata.length, metaCallsBefore);
+  assert.deepEqual(f.controller.status(), statusBefore);
+
+  // Updating an actual descendant summary still triggers re-sync and refreshes metrics.
+  f.setSummary('child', summary(true, 2, 2));
+  f.emitChild('child', state('child', 2, {trajectoryId:'t-child', fullyIdle:false}));
+  await settle();
+  assert.ok(f.calls.metadata.length > metaCallsBefore);
+});
+
+test('incremental usageTotals and last-ten timing survive >10 generations, in-place updates, and cache restore', async t => {
+  const oneSec = {seconds:1n, nanos:0};
+  const records = Array.from({length:12}, (_, index) =>
+    record(index, {usage:usage(100, (index + 1) * 10, 20), timeToFirstToken:oneSec, streamingDuration:oneSec}));
+  let pageCount = 12;
+  const f = fixture(state('A', 12), {
+    metadata:({generatorMetadataOffset:offset}) => ({generatorMetadata:records.slice(offset, pageCount)}),
+  });
+  t.after(() => f.controller.dispose());
+  f.mount(); await settle();
+  assert.equal(f.snapshot().metrics.inputTokens, 1440);
+  assert.equal(f.snapshot().metrics.outputTokens, 780);
+  assert.equal(f.snapshot().metrics.samples, 10);
+  assert.equal(f.snapshot().metrics.tps, 37.5);
+  assert.equal(f.snapshot().metrics.ttftMs, 1000);
+
+  // Update the tail record in place and append a 13th record.
+  records[11] = record(11, {usage:usage(100, 200, 20), timeToFirstToken:oneSec, streamingDuration:oneSec});
+  records.push(record(12, {usage:usage(100, 220, 20), timeToFirstToken:oneSec, streamingDuration:oneSec}));
+  pageCount = 13;
+  f.emit(state('A', 13)); await settle();
+  // Outputs: 10+20+30+40+50+60+70+80+90+100+110+200+220 = 1080; last 10 outputs = 40..110, 200, 220 -> sum 1020 -> avg tps = 1020/2/10 = 51
+  assert.equal(f.snapshot().metrics.inputTokens, 1560);
+  assert.equal(f.snapshot().metrics.outputTokens, 1080);
+  assert.equal(f.snapshot().metrics.samples, 10);
+  assert.equal(f.snapshot().metrics.tps, 51);
+
+  // Switch away and return to verify restored incremental totals and recentTimed match exactly.
+  f.emit(state('B', 0), 'B'); await settle();
+  f.emit(state('A', 13), 'A'); await settle();
+  assert.equal(f.snapshot().metrics.inputTokens, 1560);
+  assert.equal(f.snapshot().metrics.outputTokens, 1080);
+  assert.equal(f.snapshot().metrics.tps, 51);
 });
