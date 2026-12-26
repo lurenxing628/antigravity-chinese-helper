@@ -2,27 +2,28 @@
 export class NativeLocalizationError extends Error {}
 
 export function stringLengthImmediate(word, register = 1) {
-  if (((word & 0xffe0001f) >>> 0) === (0xd2800000 | register) >>> 0) return (word >>> 5) & 0xffff;
-  // Go also spells MOV X1,#length as ORR X1,XZR,#logical-immediate.
-  if (((word & 0xff8003ff) >>> 0) !== (0xb20003e0 | register) >>> 0) return null;
-  const n = (word >>> 22) & 1, immr = (word >>> 16) & 63, imms = (word >>> 10) & 63;
-  const length = 31 - Math.clz32((n << 6) | ((~imms) & 63));
-  if (length < 1) return null;
-  const levels = (1 << length) - 1, set = imms & levels, rotate = immr & levels;
-  if (set === levels) return null;
-  const width = 1 << length, mask = (1n << BigInt(width)) - 1n;
-  const ones = (1n << BigInt(set + 1)) - 1n;
-  const element = ((ones >> BigInt(rotate)) | (ones << BigInt(width - rotate))) & mask;
-  let value = 0n;
-  for (let bit = 0; bit < 64; bit += width) value |= element << BigInt(bit);
-  return value <= 0xffffn ? Number(value) : null;
+  if (((word & 0xffe0001f) >>> 0) === ((0xd2800000 | register) >>> 0)) return (word >>> 5) & 0xffff;
+  // Go also spells MOV Xr,#length as ORR Xr,XZR,#logical-immediate.
+  // Any 64-bit logical immediate <= 0xffff requires N=1 (width=64) so bits
+  // 16..63 remain zero, with at most 16 contiguous ones positioned in bits 0..15.
+  if (((word & 0xffc003ff) >>> 0) !== ((0xb24003e0 | register) >>> 0)) return null;
+  const imms = (word >>> 10) & 63;
+  if (imms >= 16) return null;
+  const immr = (word >>> 16) & 63;
+  if (immr === 0) return (1 << (imms + 1)) - 1;
+  const shift = 64 - immr;
+  return shift + imms + 1 <= 16 ? ((1 << (imms + 1)) - 1) << shift : null;
 }
 
 export function fileOffsetFor(metadata, address, size) {
-  const segment = metadata.segments.find(value => address >= value.address &&
-    address + size <= value.address + value.fileSize);
-  if (!segment) throw new NativeLocalizationError('Native string has no file mapping');
-  return segment.fileOffset + address - segment.address;
+  const segments = metadata.segments;
+  for (let i = 0; i < segments.length; i++) {
+    const value = segments[i];
+    if (address >= value.address && address + size <= value.address + value.fileSize) {
+      return value.fileOffset + address - value.address;
+    }
+  }
+  throw new NativeLocalizationError('Native string has no file mapping');
 }
 
 export function pageAddress(word, pc) {

@@ -1,10 +1,15 @@
 // This entry point and its installers run in the helper-owned Electron main process.
-export function installDesktopNativeUi(electron, dictionary, installMenus, installDialogs) {
+export function installDesktopNativeUi(electron, dictionary, installMenus, installDialogs, installBundle, load) {
   const translate = key => Object.hasOwn(dictionary, key) && typeof dictionary[key] === 'string' ? dictionary[key] : undefined;
   const menus = installMenus(electron, translate);
   let restoreDialogs;
   try { restoreDialogs = installDialogs(electron.dialog, translate); }
   catch (error) { menus.restore(); throw error; }
+  let restoreBundle = () => {};
+  if (typeof installBundle === 'function') {
+    try { restoreBundle = installBundle(electron, load, translate) || (() => {}); }
+    catch (error) { console.warn('[Desktop] 无法安装前端脚本解包器', error.message); }
+  }
   let active = true;
   // The inspector can install before app.ready, or reconnect to an already
   // running app. Reuse its current menus when they're ready to be drawn.
@@ -13,12 +18,16 @@ export function installDesktopNativeUi(electron, dictionary, installMenus, insta
   return {
     refresh(next) {
       dictionary = next;
+      restoreBundle.invalidateCatalogCache?.();
       menus.refresh();
     },
     uninstall() {
       active = false;
-      try { restoreDialogs(); }
-      finally { menus.restore(); }
+      try { restoreBundle(); }
+      finally {
+        try { restoreDialogs(); }
+        finally { menus.restore(); }
+      }
     },
   };
 }

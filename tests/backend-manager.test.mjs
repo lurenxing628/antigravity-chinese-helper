@@ -1,10 +1,13 @@
 import assert from 'node:assert/strict';
 import { constants, readFileSync } from 'node:fs';
+import { access, chmod, mkdir, mkdtemp, realpath, rm, symlink, utimes, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { join, relative, resolve, sep } from 'node:path';
 import { setImmediate as nextTurn } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import vm from 'node:vm';
 import test from 'node:test';
+import { extractBackendBuildId, pruneUnusedBackendBundles } from '../runtime/backend-manager.mjs';
 
 const moduleUrl = new URL('../runtime/backend-manager.mjs', import.meta.url);
 const appPath = '/Applications/Antigravity.app';
@@ -29,7 +32,7 @@ function deferred() {
 // Execute the real manager with in-memory files and fake external boundaries.
 // No subprocess, application, inspector or instrumentation is started by these tests.
 function fixture({contextOverridesEnabled = true, targetTokens = 400000, mainSettings, savedReceipt = null, running = [], connectError = null,
-  attachError = null, readyError = null, holdReady = false, files:existingFiles = null} = {}) {
+  attachError = null, readyError = null, holdReady = false, files:existingFiles = null, dateClass = Date} = {}) {
   const source = readFileSync(moduleUrl, 'utf8').replace(/^import .*;\n/gm, '')
     .replace(/^export /gm, '').replaceAll('import.meta.url', JSON.stringify(moduleUrl.href));
   const files = existingFiles ?? new Map([[configPath, JSON.stringify({targetTokens})]]);
@@ -206,6 +209,9 @@ function fixture({contextOverridesEnabled = true, targetTokens = 400000, mainSet
       files.set(path, String(value));
     },
     mkdir:async () => {}, mkdtemp:async prefix => `${prefix}${++temporary}`,
+    readdir:async path => { throw absent(path); },
+    lstat:async path => { throw absent(path); },
+    stat:async path => { throw absent(path); },
     realpath:async path => resolve(path),
     rename:async (from, to) => { if (!files.has(from)) throw absent(from); files.set(to, files.get(from)); files.delete(from); },
     rm:async path => { for (const key of files.keys()) if (key === path || key.startsWith(`${path}/`)) files.delete(key); },
@@ -225,6 +231,7 @@ function fixture({contextOverridesEnabled = true, targetTokens = 400000, mainSet
     createBackendRuntime,
     launchBackendApp:options => sessionFor('launch', options),
     connectBackendApp:options => sessionFor('connect', options),
+    Date: dateClass,
     setTimeout, clearTimeout, AbortController, URL,
   });
   vm.runInContext(`${source}\nglobalThis.createManager = createBackendManager;`, context, {filename:'runtime/backend-manager.mjs'});
@@ -705,7 +712,7 @@ test('仅主额度也走同一副本启动与receipt重连，不另存主设置'
   await f.manager.ready;
   assert.equal(f.manager.getStatus().mainOverrides, true);
   assert.equal(f.manager.getStatus().nativeReady, false);
-  assert.match(f.manager.getStatus().mainMessage, /主代理上下文已保存.*预算适配未启用/);
+  assert.match(f.manager.getStatus().mainMessage, /主智能体上下文已保存.*上下文覆盖未启用/);
   assert.equal((await f.manager.launch()).launched, true);
   const status = f.manager.getStatus();
   assert.equal(status.nativeReady, true);
@@ -747,7 +754,7 @@ test('主设置通知重读同一存储但不自动重启，冷启动再读当�
   assert.equal(f.count('kill'), 0);
   const focused = await f.manager.launch();
   assert.equal(focused.launched, false);
-  assert.match(focused.message, /主代理上下文已保存/);
+  assert.match(focused.message, /主智能体上下文已保存/);
   assert.equal(f.count('prepare'), 0);
   f.files.set(appStoragePath, '{}');
   const removed = await f.manager.mainSettingsChanged();
@@ -789,7 +796,7 @@ test('主存储读取失败阻止误用默认启动，通知准确失败且不�
   t.after(() => f.manager.dispose());
   await f.manager.ready;
   f.files.set(appStoragePath, '{"private":"fixture-do-not-return');
-  await assert.rejects(f.manager.mainSettingsChanged(), /无法读取 Antigravity 的主代理上下文设置/);
+  await assert.rejects(f.manager.mainSettingsChanged(), /无法读取 Antigravity 的主智能体上下文设置/);
   const failed = f.manager.getStatus();
   assert.equal(failed.nativeReady, false);
   assert.match(failed.mainMessage, /无法读取/);
@@ -989,4 +996,228 @@ test('disabled context policy restores the live App when its recorded backend ha
     assert.equal(f.count('attach'), 0);
     assert.equal(f.count('connect'), 0);
   }
+});
+
+test('observeTitles backs off exponentially on null results while verifyDesktop bypasses cooldown', async t => {
+  let now = 100000;
+  const MockDate = class extends Date {
+    constructor(...args) { super(...(args.length ? args : [now])); }
+    static now() { return now; }
+  };
+
+  const f = fixture({ contextOverridesEnabled: false, running: [], dateClass: MockDate });
+  t.after(() => f.manager.dispose());
+  await f.manager.ready;
+  const psCount = () => f.events.filter(event => event.command === '/bin/ps').length;
+  assert.equal(psCount(), 1, 'initial ready scans once');
+
+  // Within 10s cooldown: skipped.
+  now += 2000;
+  await f.manager.refresh();
+  now += 7000;
+  await f.manager.refresh();
+  assert.equal(psCount(), 1, 'null result backs off for 10s');
+
+  // After 10s: scans once, enters 30s cooldown.
+  now += 2000;
+  await f.manager.refresh();
+  assert.equal(psCount(), 2, 'retries after 10s cooldown');
+  now += 25000;
+  await f.manager.refresh();
+  assert.equal(psCount(), 2, 'second null result backs off for 30s');
+
+  // After 30s: scans once, enters 60s cooldown.
+  now += 6000;
+  await f.manager.refresh();
+  assert.equal(psCount(), 3, 'retries after 30s cooldown');
+  now += 50000;
+  await f.manager.refresh();
+  assert.equal(psCount(), 3, 'third null result backs off for 60s');
+
+  // verifyDesktop: true bypasses cooldown immediately.
+  f.behavior.running = [[101, appExecutable], [202, titleBackendPath, 101]];
+  const verified = await f.manager.refresh({ verifyDesktop: true });
+  assert.equal(verified.nativeChineseTitles, true);
+  assert.equal(psCount(), 4, 'verifyDesktop bypasses backoff immediately');
+});
+
+test('periodic runtime.status refresh is throttled and skips publish when status is unchanged', async t => {
+  let now = 200000;
+  const MockDate = class extends Date {
+    constructor(...args) { super(...(args.length ? args : [now])); }
+    static now() { return now; }
+  };
+
+  const f = fixture({ savedReceipt: receipt, running: [[101, appExecutable], [202, helperBackendPath]], dateClass: MockDate });
+  t.after(() => f.manager.dispose());
+  await f.manager.ready;
+  assert.equal(f.manager.isMainBundleManaged(), true);
+
+  const statusesBefore = f.statuses.length;
+  await f.manager.refresh();
+  assert.equal(f.count('status'), 1, 'first refresh after attach checks runtime status');
+  assert.equal(f.statuses.length, statusesBefore, 'unchanged runtime status does not emit redundant publish');
+
+  // Within 15s throttle interval: runtime.status() is skipped.
+  now += 5000;
+  await f.manager.refresh();
+  now += 5000;
+  await f.manager.refresh();
+  assert.equal(f.count('status'), 1, 'runtime.status() is throttled within 15s');
+  assert.equal(f.statuses.length, statusesBefore);
+
+  // After 15s: runtime.status() runs again, still no redundant publish if unchanged.
+  now += 6000;
+  await f.manager.refresh();
+  assert.equal(f.count('status'), 2, 'runtime.status() runs after 15s throttle interval');
+  assert.equal(f.statuses.length, statusesBefore);
+});
+
+async function createFakeBackendBundle(stateDir, buildId, sizeBytes, mtimeMs) {
+  const dir = join(stateDir, 'backend', buildId);
+  await mkdir(dir, { recursive: true });
+  const binPath = join(dir, 'language_server');
+  await writeFile(binPath, Buffer.alloc(sizeBytes, 0x61));
+  const when = new Date(mtimeMs);
+  await utimes(binPath, when, when);
+  await utimes(dir, when, when);
+  return { dir, binPath };
+}
+
+test('pruneUnusedBackendBundles cleans unused bundles when contextOverridesEnabled is false and protects live processes', async t => {
+  const base = await mkdtemp(join(tmpdir(), 'agy-backend-prune-off-'));
+  t.after(() => rm(base, { recursive: true, force: true }));
+
+  // Missing backend/ directory returns empty without querying processes.
+  let psCalls = 0;
+  const empty = await pruneUnusedBackendBundles({
+    stateDir: base,
+    contextOverridesEnabled: false,
+    listRunningArgs: async () => { psCalls++; return []; },
+  });
+  assert.deepEqual(empty, { removed: [], skippedActive: [], skippedErrors: [], freedBytes: 0 });
+  assert.equal(psCalls, 0);
+
+  const b1 = await createFakeBackendBundle(base, '1017595969', 1024, 1_700_000_001_000);
+  const b2 = await createFakeBackendBundle(base, '1019139162', 2048, 1_700_000_002_000);
+  const b3 = await createFakeBackendBundle(base, '1021296516', 4096, 1_700_000_003_000);
+
+  // b2 is actively referenced by a running process; b1 has a similar prefix to an unrelated dir 10175959690.
+  const result = await pruneUnusedBackendBundles({
+    stateDir: base,
+    contextOverridesEnabled: false,
+    listRunningArgs: async () => [
+      `${b2.binPath} --server_port=1234`,
+      `${join(base, 'backend', '10175959690', 'language_server')} --other`,
+    ],
+  });
+
+  assert.deepEqual(result.removed.sort(), ['1017595969', '1021296516']);
+  assert.deepEqual(result.skippedActive, ['1019139162']);
+  assert.equal(result.freedBytes, 1024 + 4096);
+  await access(b2.dir);
+  await assert.rejects(access(b1.dir), { code: 'ENOENT' });
+  await assert.rejects(access(b3.dir), { code: 'ENOENT' });
+});
+
+test('pruneUnusedBackendBundles retains activeBuildId plus latest 1 when contextOverridesEnabled is true and fails closed on ps error', async t => {
+  const base = await mkdtemp(join(tmpdir(), 'agy-backend-prune-on-'));
+  t.after(() => rm(base, { recursive: true, force: true }));
+
+  const b1 = await createFakeBackendBundle(base, '1001', 1000, 1_700_000_001_000); // oldest (active)
+  const b2 = await createFakeBackendBundle(base, '1002', 2000, 1_700_000_002_000); // middle (running process)
+  const b3 = await createFakeBackendBundle(base, '1003', 3000, 1_700_000_003_000); // prunable
+  const b4 = await createFakeBackendBundle(base, '1004', 4000, 1_700_000_004_000); // latest 1
+
+  // Fail-closed: if listRunningArgs throws, nothing is deleted.
+  const failClosed = await pruneUnusedBackendBundles({
+    stateDir: base,
+    contextOverridesEnabled: true,
+    activeBuildId: '1001',
+    listRunningArgs: async () => { throw new Error('ps failed'); },
+  });
+  assert.deepEqual(failClosed.removed, []);
+  assert.deepEqual(failClosed.skippedActive.sort(), ['1002', '1003']);
+  assert.equal(failClosed.freedBytes, 0);
+  await access(b3.dir);
+
+  // With live process on b2: retain 1001 (activeBuildId) + 1004 (latest 1), skip 1002 (live), prune 1003.
+  const first = await pruneUnusedBackendBundles({
+    stateDir: base,
+    contextOverridesEnabled: true,
+    activeBuildId: '1001',
+    listRunningArgs: async () => [`${b2.binPath} --flag`],
+  });
+  assert.deepEqual(first.removed, ['1003']);
+  assert.deepEqual(first.skippedActive, ['1002']);
+  assert.equal(first.freedBytes, 3000);
+  await access(b1.dir);
+  await access(b2.dir);
+  await access(b4.dir);
+  await assert.rejects(access(b3.dir), { code: 'ENOENT' });
+
+  // Once b2 exits and activeBuildId is null, retain only latest 1 (1004) and prune 1001 + 1002.
+  const second = await pruneUnusedBackendBundles({
+    stateDir: base,
+    contextOverridesEnabled: true,
+    activeBuildId: null,
+    listRunningArgs: async () => [],
+  });
+  assert.deepEqual(second.removed.sort(), ['1001', '1002']);
+  assert.deepEqual(second.skippedActive, []);
+  assert.equal(second.freedBytes, 1000 + 2000);
+  await access(b4.dir);
+  await assert.rejects(access(b1.dir), { code: 'ENOENT' });
+  await assert.rejects(access(b2.dir), { code: 'ENOENT' });
+});
+
+test('pruneUnusedBackendBundles isolates per-directory permission/ENOTDIR errors and extractBackendBuildId handles symlinked stateDir', async t => {
+  const base = await mkdtemp(join(tmpdir(), 'agy-backend-p2-'));
+  const lockedDir = join(base, 'perm-state', 'backend', '1001');
+  t.after(async () => {
+    await chmod(lockedDir, 0o700).catch(() => {});
+    await rm(base, { recursive: true, force: true });
+  });
+
+  // 1. ENOTDIR when backend path is a regular file -> does not throw, reports skippedErrors.
+  const fileState = join(base, 'file-state');
+  await mkdir(fileState, { recursive: true });
+  await writeFile(join(fileState, 'backend'), 'not-a-directory');
+  const notDirResult = await pruneUnusedBackendBundles({
+    stateDir: fileState,
+    contextOverridesEnabled: false,
+    listRunningArgs: async () => [],
+  });
+  assert.deepEqual(notDirResult.removed, []);
+  assert.deepEqual(notDirResult.skippedErrors, [{ target: 'backend', code: 'ENOTDIR' }]);
+
+  // 2. Per-directory EACCES isolation: locked 1001 fails cleanly without blocking removal of 1002.
+  const permState = join(base, 'perm-state');
+  await createFakeBackendBundle(permState, '1001', 1000, 1_700_000_001_000);
+  const removable = await createFakeBackendBundle(permState, '1002', 2048, 1_700_000_002_000);
+  if (typeof process.getuid === 'function' && process.getuid() !== 0) {
+    await chmod(lockedDir, 0o500);
+    const permResult = await pruneUnusedBackendBundles({
+      stateDir: permState,
+      contextOverridesEnabled: false,
+      listRunningArgs: async () => [],
+    });
+    assert.deepEqual(permResult.removed, ['1002']);
+    assert.equal(permResult.freedBytes, 2048);
+    assert.equal(permResult.skippedErrors.length, 1);
+    assert.equal(permResult.skippedErrors[0].target, '1001');
+    assert.match(permResult.skippedErrors[0].code, /^E(?:ACCES|PERM)$/);
+    await access(lockedDir);
+    await assert.rejects(access(removable.dir), { code: 'ENOENT' });
+  }
+
+  // 3. Symlinked stateDir vs realpath helperBackendPath still extracts active build ID.
+  const realState = join(base, 'real-state');
+  const linkState = join(base, 'link-state');
+  const bundle = await createFakeBackendBundle(realState, '1017595969', 512, 1_700_000_003_000);
+  await symlink(realState, linkState);
+  const realBinary = await realpath(bundle.binPath);
+  assert.equal(await extractBackendBuildId(linkState, realBinary), '1017595969');
+  assert.equal(await extractBackendBuildId(realState, join(linkState, 'backend', '1017595969', 'language_server')), '1017595969');
+  assert.equal(await extractBackendBuildId(linkState, join(realState, 'desktop-title', 'language_server')), null);
 });

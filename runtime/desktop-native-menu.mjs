@@ -5,19 +5,30 @@ export function installDesktopNativeMenus({app, Menu}, translate) {
   if (typeof original !== 'function') return { refresh() {}, restore() {} };
 
   const menus = new WeakMap();
+  let cachedAppName = null;
+  function getApplicationName() {
+    if (cachedAppName === null) {
+      const name = app.getName?.();
+      if (typeof name === 'string' && name) cachedAppName = name;
+      else return name ?? '';
+    }
+    return cachedAppName;
+  }
   function remember(menu, scope) {
-    if (!menu || menus.has(menu)) return;
+    if (!menu || menus.get(menu) === scope) return;
     menus.set(menu, scope);
-    for (const item of menu.items ?? []) remember(item.submenu, scope);
+    if (scope) {
+      for (const item of menu.items ?? []) remember(item.submenu, scope);
+    }
   }
   function menuScope(menu) {
-    const known = menus.get(menu);
-    if (known) return known;
-    let scope;
+    if (menus.has(menu)) return menus.get(menu);
+    let scope = null;
     if (menu === Menu.getApplicationMenu()) scope = 'application';
     else if (app.isReady() && menu === app.dock?.getMenu()) scope = 'dock';
     else if (menu.items?.some(item => item.id === 'running-agents')) scope = 'tray';
     if (scope) remember(menu, scope);
+    else if (app.isReady()) menus.set(menu, null);
     return scope;
   }
 
@@ -44,10 +55,12 @@ export function installDesktopNativeMenus({app, Menu}, translate) {
         }
       }
     }
-    const applicationName = app.getName();
-    for (const prefix of ['About', 'Hide', 'Quit', 'Open']) {
-      if (label === `${prefix} ${applicationName}`) {
-        return copy(prefix + ' {app}')?.replace('{app}', () => applicationName) ?? label;
+    const applicationName = getApplicationName();
+    if (applicationName && label.endsWith(applicationName)) {
+      for (const prefix of ['About', 'Hide', 'Quit', 'Open']) {
+        if (label === `${prefix} ${applicationName}`) {
+          return copy(prefix + ' {app}')?.replace('{app}', () => applicationName) ?? label;
+        }
       }
     }
     // Electron asks for the title at render time. MenuItem.label remains the

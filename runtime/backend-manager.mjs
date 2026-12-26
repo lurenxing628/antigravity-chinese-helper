@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { constants } from 'node:fs';
-import { access, mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises';
+import { access, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join, relative, resolve, sep } from 'node:path';
 import { promisify } from 'node:util';
@@ -14,13 +14,173 @@ const desktopDebugArgs = ['--remote-debugging-port=0'];
 export const antigravityDataDirectories = ['Antigravity', 'antigravity'].map(name =>
   join(homedir(), 'Library', 'Application Support', name));
 const savedMessage = '已保存。正常退出 Antigravity 后，点击“Antigravity 汉化助手”图标启动。';
-const runningMessage = '已切到正在运行的 Antigravity，但本次子代理上下文覆盖未启用。请正常退出后，点击“Antigravity 汉化助手”图标重新启动。';
-const mainSavedMessage = '主代理上下文已保存，但本次预算适配未启用。请正常退出 Antigravity 后，点击“Antigravity 汉化助手”图标重新启动。';
+const runningMessage = '已切到正在运行的 Antigravity，但本次子智能体上下文覆盖未启用。请正常退出后，点击“Antigravity 汉化助手”图标重新启动。';
+const mainSavedMessage = '主智能体上下文已保存，但本次上下文覆盖未启用。请正常退出 Antigravity 后，点击“Antigravity 汉化助手”图标重新启动。';
 const mainStoragePrefix = 'antigravityChineseHelper.contextLimit.';
 const fallbackTitleMessage = '助手连接窗口后，会为新会话自动改成中文标题。';
+const observeMissBackoffMs = [10000, 30000, 60000];
+const runtimeStatusIntervalMs = 15000;
+const realpathCacheTtlMs = 60000;
 
 function validLimit(tokens) {
   return tokens === null || Number.isSafeInteger(tokens) && tokens > 0 && tokens <= 4294967295;
+}
+
+async function defaultListRunningArgs() {
+  const { stdout } = await exec('/bin/ps', ['-axo', 'args='], { timeout: 5000, maxBuffer: 4 * 1024 * 1024 });
+  return stdout.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+}
+
+function commandReferencesPath(commandLine, targetPath) {
+  if (typeof commandLine !== 'string' || !commandLine || typeof targetPath !== 'string' || !targetPath) return false;
+  const needle = targetPath.length > 1 && targetPath.endsWith(sep) ? targetPath.slice(0, -1) : targetPath;
+  if (!needle) return false;
+  let index = commandLine.indexOf(needle);
+  while (index !== -1) {
+    const after = commandLine[index + needle.length];
+    if (after === undefined || after === sep || after === '/' || /\s|["':;=,]/.test(after)) {
+      return true;
+    }
+    index = commandLine.indexOf(needle, index + 1);
+  }
+  return false;
+}
+
+async function directorySizeBytes(targetPath) {
+  let info;
+  try { info = await lstat(targetPath); }
+  catch { return 0; }
+  if (info.isSymbolicLink()) return 0;
+  if (info.isFile()) return info.size;
+  if (!info.isDirectory()) return 0;
+  let total = 0;
+  let entries;
+  try { entries = await readdir(targetPath, { withFileTypes: true }); }
+  catch { return 0; }
+  for (const entry of entries) {
+    if (entry.isSymbolicLink()) continue;
+    const child = join(targetPath, entry.name);
+    if (entry.isDirectory()) {
+      total += await directorySizeBytes(child);
+    } else if (entry.isFile()) {
+      try { total += (await lstat(child)).size; } catch {}
+    }
+  }
+  return total;
+}
+
+/**
+ * Resolve `<buildId>` from a helper backend binary path under `<stateDir>/backend/<buildId>/language_server`,
+ * handling symlinked stateDir paths (e.g. `/var/...` vs `/private/var/...`).
+ */
+export async function extractBackendBuildId(stateDir, helperBackendPath) {
+  if (!stateDir || !helperBackendPath) return null;
+  const backendDir = join(resolve(stateDir), 'backend');
+  const resolvedHelper = resolve(helperBackendPath);
+  const [realBackendDir, realHelper] = await Promise.all([
+    realpath(backendDir).catch(() => null),
+    realpath(resolvedHelper).catch(() => null),
+  ]);
+  const bases = [backendDir, ...(realBackendDir && realBackendDir !== backendDir ? [realBackendDir] : [])];
+  const targets = [resolvedHelper, ...(realHelper && realHelper !== resolvedHelper ? [realHelper] : [])];
+  for (const base of bases) {
+    for (const target of targets) {
+      const rel = relative(base, target).split(sep);
+      if (rel.length === 2 && rel[0] && rel[0] !== '..' && rel[1] === 'language_server') {
+        return rel[0];
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * Safely prune unused desktop backend bundle directories under `<stateDir>/backend/`.
+ * Never deletes any directory referenced by a currently running process command line.
+ * Isolates per-directory permission/filesystem errors so one failure never blocks other cleanups.
+ */
+export async function pruneUnusedBackendBundles({
+  stateDir,
+  contextOverridesEnabled = CONTEXT_OVERRIDES_ENABLED,
+  activeBuildId = null,
+  listRunningArgs,
+} = {}) {
+  const removed = [];
+  const skippedActive = [];
+  const skippedErrors = [];
+  let freedBytes = 0;
+  if (!stateDir) return { removed, skippedActive, skippedErrors, freedBytes };
+
+  const backendDir = join(resolve(stateDir), 'backend');
+  let entries;
+  try { entries = await readdir(backendDir, { withFileTypes: true }); }
+  catch (error) {
+    if (error?.code === 'ENOENT') return { removed, skippedActive, skippedErrors, freedBytes };
+    skippedErrors.push({ target: 'backend', code: error?.code ?? 'ERROR' });
+    return { removed, skippedActive, skippedErrors, freedBytes };
+  }
+
+  const subdirs = [];
+  for (const entry of entries) {
+    if (!entry.isDirectory() || entry.name.startsWith('.')) continue;
+    const dirPath = join(backendDir, entry.name);
+    const binaryInfo = await stat(join(dirPath, 'language_server')).catch(() => null);
+    const dirInfo = binaryInfo ?? await stat(dirPath).catch(() => null);
+    subdirs.push({ id: entry.name, path: dirPath, mtimeMs: dirInfo?.mtimeMs ?? 0 });
+  }
+  if (subdirs.length === 0) return { removed, skippedActive, skippedErrors, freedBytes };
+
+  subdirs.sort((left, right) => right.mtimeMs - left.mtimeMs || right.id.localeCompare(left.id, undefined, { numeric: true }));
+
+  const retainedIds = new Set();
+  if (contextOverridesEnabled) {
+    if (activeBuildId !== null && activeBuildId !== undefined && String(activeBuildId)) {
+      retainedIds.add(String(activeBuildId));
+    }
+    if (subdirs.length > 0) retainedIds.add(subdirs[0].id);
+  }
+
+  const candidates = subdirs.filter(item => !retainedIds.has(item.id));
+  if (candidates.length === 0) return { removed, skippedActive, skippedErrors, freedBytes };
+
+  let runningArgs;
+  try {
+    runningArgs = await (listRunningArgs ?? defaultListRunningArgs)();
+  } catch {
+    // Fail-closed: if running process inspection fails, never delete any backend bundle.
+    return { removed, skippedActive: candidates.map(item => item.id), skippedErrors, freedBytes };
+  }
+  if (!Array.isArray(runningArgs)) {
+    return { removed, skippedActive: candidates.map(item => item.id), skippedErrors, freedBytes };
+  }
+
+  for (const candidate of candidates) {
+    const variants = new Set([resolve(candidate.path)]);
+    const real = await realpath(candidate.path).catch(() => null);
+    if (real) variants.add(real);
+    const inUse = runningArgs.some(line => {
+      for (const variant of variants) {
+        if (commandReferencesPath(line, variant)) return true;
+      }
+      return false;
+    });
+    if (inUse) {
+      skippedActive.push(candidate.id);
+      continue;
+    }
+    const bytes = await directorySizeBytes(candidate.path);
+    try {
+      await rm(candidate.path, { recursive: true, force: true });
+      removed.push(candidate.id);
+      freedBytes += bytes;
+    } catch (error) {
+      if (error?.code !== 'ENOENT') {
+        skippedErrors.push({ target: candidate.id, code: error?.code ?? 'ERROR' });
+      }
+    }
+  }
+
+  return { removed, skippedActive, skippedErrors, freedBytes };
 }
 
 /** Manage the desktop backend selected at cold start and its lifetime. */
@@ -40,6 +200,25 @@ export function createBackendManager({ stateDir, runtimeDir, appPath = '/Applica
   let error = null;
   let mainOverrides = false, mainSettingsError = null;
   let observedBackend = null;
+  let observeMissCount = 0, nextObserveAt = 0;
+  let lastHasDesktopWindow = null;
+  const resolvedPaths = new Map();
+
+  async function cachedRealpath(path) {
+    const entry = resolvedPaths.get(path);
+    if (entry && Date.now() - entry.at < realpathCacheTtlMs) return entry.value;
+    try {
+      const value = await realpath(path);
+      resolvedPaths.set(path, { value, at: Date.now() });
+      return value;
+    } catch (err) {
+      resolvedPaths.delete(path);
+      throw err;
+    }
+  }
+  function statusSignature(status) {
+    return JSON.stringify(status);
+  }
 
   const getStatus = () => {
     const native = owner?.runtime?.getStatus();
@@ -52,7 +231,7 @@ export function createBackendManager({ stateDir, runtimeDir, appPath = '/Applica
     const active = targetTokens !== null && nativeReady;
     return { nativeChineseTitles, contextOverridesEnabled, targetTokens, active, nativeReady, mainOverrides, error: error ?? mainSettingsError,
       mainMessage: mainSettingsError ?? (mainOverrides && !nativeReady ? mainSavedMessage : ''),
-      message: targetTokens === null ? '使用子代理默认上下文' : active ? '' : savedMessage };
+      message: targetTokens === null ? '使用子智能体默认上下文' : active ? '' : savedMessage };
   };
   function publish({ error: nextError = error } = {}) {
     error = nextError;
@@ -85,7 +264,7 @@ export function createBackendManager({ stateDir, runtimeDir, appPath = '/Applica
     } catch {
       // The shared file can contain other native preferences. Report the
       // boundary failure without returning its JSON or a parser's excerpt.
-      mainSettingsError = '无法读取 Antigravity 的主代理上下文设置，请检查本地存储后重试。';
+      mainSettingsError = '无法读取 Antigravity 的主智能体上下文设置，请检查本地存储后重试。';
       return false;
     }
   }
@@ -129,10 +308,34 @@ export function createBackendManager({ stateDir, runtimeDir, appPath = '/Applica
     catch { return false; }
   }
   async function observeTitles(verifyDesktop = false) {
-    if (!verifyDesktop && observedBackend?.appPid &&
-        alive(observedBackend.appPid) && alive(observedBackend.backendPid)) return getStatus();
-    try { return updateObservedTitles(identifyTitles(await processes())); }
-    catch { return updateObservedTitles(null); }
+    const now = Date.now();
+    if (!verifyDesktop) {
+      if (observedBackend?.appPid && alive(observedBackend.appPid) && alive(observedBackend.backendPid)) return getStatus();
+      if (!observedBackend && now < nextObserveAt) return getStatus();
+    }
+    const previous = observedBackend;
+    try {
+      const next = identifyTitles(await processes());
+      if (next) {
+        observeMissCount = 0;
+        nextObserveAt = 0;
+        return updateObservedTitles(next);
+      }
+      if (previous && !verifyDesktop) {
+        observeMissCount = 0;
+        nextObserveAt = 0;
+      } else {
+        const delay = observeMissBackoffMs[Math.min(observeMissCount, observeMissBackoffMs.length - 1)];
+        observeMissCount = Math.min(observeMissCount + 1, observeMissBackoffMs.length);
+        nextObserveAt = Date.now() + delay;
+      }
+      return updateObservedTitles(null);
+    } catch {
+      const delay = observeMissBackoffMs[Math.min(observeMissCount, observeMissBackoffMs.length - 1)];
+      observeMissCount = Math.min(observeMissCount + 1, observeMissBackoffMs.length);
+      nextObserveAt = Date.now() + delay;
+      return updateObservedTitles(null);
+    }
   }
   async function appEnvironment() {
     const { stdout } = await exec('/usr/bin/plutil', ['-convert', 'json', '-o', '-', join(appPath, 'Contents', 'Info.plist')],
@@ -147,7 +350,7 @@ export function createBackendManager({ stateDir, runtimeDir, appPath = '/Applica
     try { inspector = new URL(receipt.inspectorUrl); } catch { return null; }
     if (inspector.protocol !== 'ws:' || inspector.hostname !== '127.0.0.1' || !inspector.port) return null;
     const [app, official, helper, backendFolder, current] = await Promise.all([
-      realpath(appExecutable), realpath(officialBackendPath), realpath(receipt.helperBackendPath),
+      cachedRealpath(appExecutable), cachedRealpath(officialBackendPath), realpath(receipt.helperBackendPath),
       realpath(join(directory, receipt.purpose === 'titles' ? 'desktop-title' : 'backend')), processes(),
     ]);
     const ownedPath = relative(backendFolder, helper).split(sep);
@@ -227,7 +430,7 @@ export function createBackendManager({ stateDir, runtimeDir, appPath = '/Applica
       if (owner === owned) {
         const phase = owned.session?.getStatus().phase;
         const original = owned.appGone || phase === 'exiting' || phase === 'exited' ? null : failure?.message;
-        publish({ error: cleanupError ? `${original ? `${original}；` : ''}恢复正常执行失败：${cleanupError.message}` : original ?? null });
+        publish({ error: cleanupError ? `${original ? `${original}；` : ''}恢复 Antigravity 正常状态失败：${cleanupError.message}` : original ?? null });
         if (owned.appGone && !cleanupError) owner = null;
       }
       return { failure, cleanupError };
@@ -236,12 +439,14 @@ export function createBackendManager({ stateDir, runtimeDir, appPath = '/Applica
   }
   function createOwner(helperBackendPath, executable, layout, appPid = null, backendPid = null, receipt = null) {
     observedBackend = null;
+    observeMissCount = 0;
+    nextObserveAt = 0;
     const owned = { session: null, opening: null, receiptWrite: null, receipt, ending: null, appPid, backendPid,
-      appExecutable: executable, helperBackendPath };
+      appExecutable: executable, helperBackendPath, lastRuntimeStatusAt: 0 };
     if (layout) owned.runtime = createBackendRuntime({ machExecutablePath,
       expectedBinaryPath: helperBackendPath, layout, targetTokens,
       async onInstallation({ pid, descriptor }) {
-        if (disposed || owner !== owned || owned.ending || owned.backendPid !== pid) throw new Error('子代理上下文连接已取消');
+        if (disposed || owner !== owned || owned.ending || owned.backendPid !== pid) throw new Error('Antigravity 后端连接已取消');
         owned.receipt = { ...owned.receipt, nativeDescriptor: descriptor };
         owned.receiptWrite = writeJson(receiptPath, owned.receipt);
         await owned.receiptWrite;
@@ -253,9 +458,10 @@ export function createBackendManager({ stateDir, runtimeDir, appPath = '/Applica
   function callbacks(owned, official, helper) {
     return {
       async onBackendSpawn(pid, { signal, appPid, inspectorUrl }) {
-        if (disposed || owner !== owned || owned.ending || signal.aborted) throw new Error('子代理上下文连接已取消');
+        if (disposed || owner !== owned || owned.ending || signal.aborted) throw new Error('Antigravity 后端连接已取消');
         owned.appPid = appPid;
         owned.backendPid = pid;
+        owned.lastRuntimeStatusAt = 0;
         // The receipt locates the native installation; its description and live
         // branches remain the authority when another helper reconnects.
         const nativeDescriptor = owned.receipt?.backendPid === pid ? owned.receipt.nativeDescriptor : undefined;
@@ -265,9 +471,9 @@ export function createBackendManager({ stateDir, runtimeDir, appPath = '/Applica
         owned.receiptWrite = writeJson(receiptPath, owned.receipt);
         await owned.receiptWrite;
         if (!owned.runtime) return;
-        if (disposed || owner !== owned || owned.ending || signal.aborted) throw new Error('子代理上下文连接已取消');
+        if (disposed || owner !== owned || owned.ending || signal.aborted) throw new Error('Antigravity 后端连接已取消');
         const result = await owned.runtime.attach(pid, { descriptor: nativeDescriptor });
-        if (disposed || owner !== owned || owned.ending || signal.aborted) throw new Error('子代理上下文连接已取消');
+        if (disposed || owner !== owned || owned.ending || signal.aborted) throw new Error('Antigravity 后端连接已取消');
         if (!result.attached || result.lastError) throw new Error(result.lastError || '未能连接助手的后端副本');
       },
       onStateChange(status, session) {
@@ -311,7 +517,7 @@ export function createBackendManager({ stateDir, runtimeDir, appPath = '/Applica
     try {
       if (contextOverridesEnabled) {
         const saved = await readJson(settingsPath);
-        if (saved && !validLimit(saved.targetTokens)) throw new Error('已保存的子代理上下文设置无效');
+        if (saved && !validLimit(saved.targetTokens)) throw new Error('已保存的子智能体上下文设置无效');
         targetTokens = saved?.targetTokens ?? null;
       }
       if (!await refreshMainSettings()) return publish();
@@ -349,7 +555,19 @@ export function createBackendManager({ stateDir, runtimeDir, appPath = '/Applica
     } catch (error) { publish({ error: error.message }); }
     return getStatus();
   }
+  async function currentBackendBuildId() {
+    if (!owner?.helperBackendPath) return null;
+    return extractBackendBuildId(directory, owner.helperBackendPath);
+  }
   const ready = initialize().then(status => !disposed && !owner ? observeTitles() : status);
+  void ready.then(async () => {
+    if (disposed) return;
+    return pruneUnusedBackendBundles({
+      stateDir: directory,
+      contextOverridesEnabled,
+      activeBuildId: await currentBackendBuildId(),
+    });
+  }).catch(() => {});
   function serial(action) {
     const result = pending.then(async () => { await ready; return action(); });
     pending = result.catch(() => {});
@@ -359,6 +577,11 @@ export function createBackendManager({ stateDir, runtimeDir, appPath = '/Applica
   return {
     ready,
     getStatus,
+    isMainBundleManaged() {
+      if (disposed || !owner || owner.appGone || owner.ending || !owner.session) return false;
+      const phase = owner.session.getStatus().phase;
+      return phase !== 'starting' && phase !== 'failed' && phase !== 'exiting' && phase !== 'exited' && phase !== 'restored';
+    },
     async refreshNativeUi(dictionary) {
       nativeUiDictionary = dictionary;
       if (!disposed && !owner?.ending) await owner?.session?.refreshNativeUi(dictionary);
@@ -375,6 +598,11 @@ export function createBackendManager({ stateDir, runtimeDir, appPath = '/Applica
       return serial(async () => {
         const owned = owner;
         if (disposed) return getStatus();
+        if (hasDesktopWindow && lastHasDesktopWindow === false) {
+          observeMissCount = 0;
+          nextObserveAt = 0;
+        }
+        lastHasDesktopWindow = hasDesktopWindow;
         if (!owned) return hasDesktopWindow ? observeTitles(verifyDesktop) : updateObservedTitles(null);
         if (owned.ending) {
           await reapOrphanedBackend(owned);
@@ -387,10 +615,18 @@ export function createBackendManager({ stateDir, runtimeDir, appPath = '/Applica
           return getStatus();
         }
         if (gate.phase !== 'running' || !owned.runtime?.getStatus().attached) return getStatus();
+        const now = Date.now();
+        const backendAlive = !owned.backendPid || alive(owned.backendPid);
+        if (!verifyDesktop && backendAlive && owned.lastRuntimeStatusAt && now - owned.lastRuntimeStatusAt < runtimeStatusIntervalMs) {
+          return getStatus();
+        }
+        const before = statusSignature(getStatus());
         try {
           const native = await owned.runtime.status();
           if (native.lastError) throw new Error(native.lastError);
-          return publish();
+          owned.lastRuntimeStatusAt = Date.now();
+          const after = getStatus();
+          return statusSignature(after) !== before ? publish() : after;
         } catch (error) {
           void endOwner(owned, error);
           return getStatus();
@@ -400,7 +636,7 @@ export function createBackendManager({ stateDir, runtimeDir, appPath = '/Applica
     setLimit(tokens) {
       return serial(async () => {
         if (disposed || !contextOverridesEnabled) return getStatus();
-        if (!validLimit(tokens)) return publish({ error: '子代理上下文上限必须为正整数 token，或恢复默认' });
+        if (!validLimit(tokens)) return publish({ error: '子智能体上下文上限必须为正整数 token，或恢复默认' });
         const previous = targetTokens, owned = owner && !owner.ending ? owner : null;
         try {
           if (owned?.runtime) {
@@ -433,11 +669,11 @@ export function createBackendManager({ stateDir, runtimeDir, appPath = '/Applica
             publish();
             return { launched: false, message: mainSettingsError };
           }
-          const executable = await realpath(appExecutable);
+          const executable = await cachedRealpath(appExecutable);
           const current = await processes();
           const running = [...current.values()].some(item => item.path === executable);
           if (owner?.session?.getStatus().phase === 'exiting' && !owner.appGone) {
-            return { launched: false, message: 'Antigravity 正在退出，请退出完成后再启动。' };
+            return { launched: false, message: 'Antigravity 正在退出，请等待完成后再启动。' };
           }
           if (running) {
             if (!owner || owner.ending) updateObservedTitles(identifyTitles(current));
@@ -455,7 +691,7 @@ export function createBackendManager({ stateDir, runtimeDir, appPath = '/Applica
             publish({ error: null });
             return { launched: true, message: '' };
           }
-          const official = await realpath(officialBackendPath);
+          const official = await cachedRealpath(officialBackendPath);
           let prepared;
           if (contextOverridesEnabled) {
             await access(machExecutablePath, constants.X_OK);

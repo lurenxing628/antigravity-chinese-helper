@@ -17,7 +17,7 @@ export const defaultMachExecutablePath = fileURLToPath(new URL('../Antigravity�
 export async function inspectBackendBinary(binaryPath) {
   const binary = await readFile(binaryPath);
   const metadata = parseBackendMetadata(binary);
-  if (!metadata.budgetSlot) throw new Error('后台副本缺少 LC_NOTE 预算预留区，请正常退出 Antigravity 后通过助手重新启动');
+  if (!metadata.budgetSlot) throw new Error('后端副本缺少 LC_NOTE 预算预留区，请正常退出 Antigravity 后通过助手重新启动');
   return deriveBackendLayout(binary, metadata);
 }
 
@@ -26,7 +26,7 @@ export async function prepareBackendCopy({ officialBackendPath, stateDir }) {
   const official = await realpath(officialBackendPath);
   const { stdout } = await exec(official, ['--stamp'], { timeout: 10000, maxBuffer: 1024 * 1024 });
   const buildCL = stdout.match(/^Built at CL: (\d+)\r?$/m)?.[1];
-  if (!buildCL) throw new Error('后台未返回有效的构建编号');
+  if (!buildCL) throw new Error('后端未返回有效的构建编号');
   const folder = join(resolve(stateDir), 'backend', buildCL);
   return { ...await prepareSignedNativeCopy({ sourcePath:official, destinationPath:join(folder, 'language_server'), debugEntitlements:true,
     transform(binary) {
@@ -71,7 +71,8 @@ export function createBackendRuntime({ machExecutablePath = defaultMachExecutabl
   });
   const getStatus = () => snapshot();
   const publish = () => onChange?.(getStatus());
-  const siteRvas = () => ['reset', 'observe', 'final', 'consume'].map(name => String(layout.sites[name].rva));
+  const cachedSiteRvas = ['reset', 'observe', 'final', 'consume'].map(name => String(layout.sites[name].rva));
+  const siteRvas = () => cachedSiteRvas;
   async function command(current, operation, args = []) {
     try {
       const { stdout } = await exec(machExecutablePath,
@@ -113,7 +114,7 @@ export function createBackendRuntime({ machExecutablePath = defaultMachExecutabl
       const native = await command(current, 'inspect', [...siteRvas(), current.descriptor]);
       current.initialized = native.initialized;
       current.active = native.active;
-      lastError = native.initialized && native.active ? null : '后台预算跳转已断开';
+      lastError = native.initialized && native.active ? null : '后端预算跳转已断开';
       return snapshot(native);
     } catch (error) { failed(current, error); return snapshot(); }
   }
@@ -167,7 +168,7 @@ export function createBackendRuntime({ machExecutablePath = defaultMachExecutabl
           assertActive();
           current.initialized = native.initialized;
           current.active = native.active;
-          if (!current.initialized || !current.active) throw new Error('后台预算安装未完成');
+          if (!current.initialized || !current.active) throw new Error('后端预算安装未完成');
           publish();
           return snapshot(native);
         } catch (error) {

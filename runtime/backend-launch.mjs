@@ -10,6 +10,7 @@ import { configureDesktopUpdates } from './desktop-update.mjs';
 import { installDesktopNativeUi } from './desktop-native-ui.mjs';
 import { installDesktopNativeMenus } from './desktop-native-menu.mjs';
 import { installDesktopNativeDialogs } from './desktop-native-dialogs.mjs';
+import { installDesktopMainBundle } from './desktop-native-bundle.mjs';
 
 const adapterKey = '__antigravityChineseBackendAdapter';
 const adapterSource = 'antigravity-chinese-helper://backend-launch';
@@ -94,16 +95,25 @@ async function waitForInspector(child, timeoutMs, locatePid) {
       // A failed spawn has no PID; keep its error listener until Node reports it.
       pid ??= locatePid ? await locatePid(signal) : child.pid;
       if (Number.isInteger(pid) && pid > 0) {
-        for (const port of await inspectorPorts(pid, signal)) {
+        const ports = await inspectorPorts(pid, signal);
+        if (ports.length > 0) {
           const remaining = Math.ceil(deadline - performance.now());
           if (remaining <= 0) throw timeout;
+          // Probe all listening ports concurrently so one slow/unrelated socket
+          // cannot delay discovering the real Node inspector endpoint.
+          const roundController = new AbortController();
+          const probe = AbortSignal.any([signal, roundController.signal, AbortSignal.timeout(Math.min(500, remaining))]);
           try {
-            // One unrelated listener must not consume the whole startup budget.
-            const probe = AbortSignal.any([signal, AbortSignal.timeout(Math.min(500, remaining))]);
-            const url = await inspectorAtPort(port, probe);
+            const url = await Promise.any(ports.map(async port => {
+              const found = await inspectorAtPort(port, probe);
+              if (found) return found;
+              throw new Error('Not a Node inspector port');
+            }));
+            roundController.abort();
             signal.throwIfAborted();
-            if (url) return {pid, url};
-          } catch (error) {
+            return { pid, url };
+          } catch {
+            roundController.abort();
             if (signal.aborted) throw signal.reason;
             // The owned process may also expose Chromium CDP or its host bridge.
             // Only a validated Node inspector endpoint is accepted.
@@ -124,7 +134,7 @@ async function waitForInspector(child, timeoutMs, locatePid) {
 
 // Initial launch supplies lexical require; reconnect runs in the global context.
 // This function must remain self-contained: its source runs inside Electron.
-function installSpawnAdapter(config, pausedChild, configureUpdates, installNativeUi, installMenus, installDialogs) {
+function installSpawnAdapter(config, pausedChild, configureUpdates, installNativeUi, installMenus, installDialogs, installBundle) {
   const load = typeof require === 'function' ? require : process.mainModule?.require.bind(process.mainModule);
   if (!load) throw new Error('Main-process CommonJS loader is unavailable');
   const childProcess = load('child_process');
@@ -213,7 +223,7 @@ function installSpawnAdapter(config, pausedChild, configureUpdates, installNativ
   globalThis[config.key] = state;
   if (process.platform === 'darwin' && process.versions.electron && process.env.ELECTRON_OZONE_PLATFORM_HINT !== 'headless') {
     configureUpdates(load, () => state.active).catch(error => console.warn('[Desktop] 更新安装继续使用官方设置', error.message));
-    try { state.nativeUi = installNativeUi(load('electron'), config.nativeUiDictionary, installMenus, installDialogs); }
+    try { state.nativeUi = installNativeUi(load('electron'), config.nativeUiDictionary, installMenus, installDialogs, installBundle, load); }
     catch (error) { console.warn('[Desktop] 无法加载原生菜单与对话框翻译', error.message); }
   }
   const waitingForReady = pausedChild?.pid && previousSourceURL === config.pausedSourceURL && pausedChild.pid === pending?.pid;
@@ -258,7 +268,7 @@ function createBackendController({
     installed = false;
     pause = null;
     attachment?.abort();
-    const error = new Error('Antigravity 已结束执行');
+    const error = new Error('Antigravity 已退出');
     firstBackend.reject(error);
     firstPause.reject(error);
     // 先释放退出屏障，再通知所有者清理；退出中的 JS 上下文不能再恢复或重连。
@@ -362,7 +372,7 @@ function createBackendController({
     const config = { key: adapterKey, owner, sourceURL, officialBackendPath, helperBackendPath, backendArgs, nativeUiDictionary,
       pausedSourceURL: legacyPause?.source };
     const childExpression = legacyPause ? 'child' : 'undefined';
-    const callbacks = [configureDesktopUpdates, installDesktopNativeUi, installDesktopNativeMenus, installDesktopNativeDialogs];
+    const callbacks = [configureDesktopUpdates, installDesktopNativeUi, installDesktopNativeMenus, installDesktopNativeDialogs, installDesktopMainBundle];
     const expression = `(${installSpawnAdapter.toString()})(${JSON.stringify(config)},${childExpression},${callbacks.map(callback => callback.toString()).join(',')})\n//# sourceURL=${sourceURL}`;
     const state = await evaluate(expression, frame);
     if (!Number.isInteger(state?.sequence)) throw new Error('Backend adapter was not installed');
@@ -453,19 +463,19 @@ function createBackendController({
         status.appPid = appPid;
         waitingForInitialPause = backendPid === null;
         await connectMain();
-        if (status.phase === 'exiting' || status.phase === 'exited') throw new Error('Antigravity 已结束执行');
+        if (status.phase === 'exiting' || status.phase === 'exited') throw new Error('Antigravity 已退出');
         if (waitingForInitialPause) {
           await client.call('Runtime.runIfWaitingForDebugger');
           const timer = setTimeout(() => firstPause.reject(new Error('Initial main-process pause timed out')), timeoutMs);
           let initial;
           try { initial = await firstPause.promise; } finally { clearTimeout(timer); }
-          if (status.phase === 'exiting' || status.phase === 'exited') throw new Error('Antigravity 已结束执行');
+          if (status.phase === 'exiting' || status.phase === 'exited') throw new Error('Antigravity 已退出');
           if (await evaluate('process.pid', initial.frame) !== appPid) throw new Error('Main inspector application PID changed');
           verifiedTarget = true;
-          if (!active) throw new Error('子代理上下文启动已取消');
+          if (!active) throw new Error('Antigravity 后端启动已取消');
           await install(initial.frame);
           initialized.resolve();
-          if (!active) throw new Error('子代理上下文启动已取消');
+          if (!active) throw new Error('Antigravity 后端启动已取消');
           waitingForInitialPause = false;
           handlingSpawns = true;
           transition({ phase: 'waiting-for-backend' });
@@ -477,7 +487,7 @@ function createBackendController({
           const state = await install(legacyPause?.frame, legacyPause);
           if (pause && pause.source === state.previousSourceURL && ['helperBackendReady', 'helperBackendSpawn'].includes(pause.frame.functionName)) pause.owned = true;
           initialized.resolve();
-          if (!active) throw new Error('子代理上下文连接已取消');
+          if (!active) throw new Error('Antigravity 后端连接已取消');
           handlingSpawns = true;
           const ownedPause = pause?.owned ? pause : null;
           if (state.waitingForReady && ownedPause) {
