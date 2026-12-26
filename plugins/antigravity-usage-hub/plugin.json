@@ -1,0 +1,6 @@
+{
+  "name": "antigravity-usage-hub",
+  "version": "1.0.0",
+  "description": "Antigravity 本地用量、后台模型与 Prompt 缓存深度分析驾驶舱（零外联纯本地只读）",
+  "logo": "assets/logo.svg"
+}

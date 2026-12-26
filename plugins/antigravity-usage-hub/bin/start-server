@@ -1,0 +1,112 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+resolve_script_path() {
+  local src="${BASH_SOURCE[0]}"
+  while [[ -L "$src" ]]; do
+    local dir
+    if [[ "$src" == */* ]]; then
+      local parent="${src%/*}"
+      dir="$(cd -P "${parent:-/}" && pwd)"
+    else
+      dir="$(pwd -P)"
+    fi
+    local target
+    target="$(readlink "$src")"
+    if [[ "$target" != /* ]]; then
+      src="${dir}/${target}"
+    else
+      src="$target"
+    fi
+  done
+  local final_dir
+  if [[ "$src" == */* ]]; then
+    local final_parent="${src%/*}"
+    final_dir="$(cd -P "${final_parent:-/}" && pwd)"
+    printf '%s/%s\n' "$final_dir" "${src##*/}"
+  else
+    final_dir="$(pwd -P)"
+    printf '%s/%s\n' "$final_dir" "$src"
+  fi
+}
+
+SCRIPT_PATH="$(resolve_script_path)"
+SCRIPT_DIR="${SCRIPT_PATH%/*}"
+SCRIPT_DIR="${SCRIPT_DIR:-/}"
+PLUGIN_ROOT="$(cd -P "${SCRIPT_DIR}/.." && pwd)"
+SERVER_SCRIPT="${PLUGIN_ROOT}/mcp-server.mjs"
+
+node_supports_sqlite() {
+  local bin="$1"
+  [[ -n "$bin" && -x "$bin" ]] || return 1
+  local ver
+  ver="$("$bin" --version 2>/dev/null || true)"
+  if [[ "$ver" =~ ^v([0-9]+)\.([0-9]+) ]]; then
+    local major=$((10#${BASH_REMATCH[1]}))
+    local minor=$((10#${BASH_REMATCH[2]}))
+    # Node.js enables unflagged `import('node:sqlite')` by default from v22.13.0 and v23.4.0+.
+    # Earlier 22.x / 23.0-23.3 builds fall through to the actual ESM probe below.
+    if (( major >= 24 || (major == 23 && minor >= 4) || (major == 22 && minor >= 13) )); then
+      return 0
+    fi
+    if (( major < 22 )); then
+      return 1
+    fi
+  fi
+  "$bin" --disable-warning=ExperimentalWarning -e 'import("node:sqlite").then(() => process.exit(0)).catch(() => process.exit(1))' >/dev/null 2>&1
+}
+
+find_node() {
+  local candidate
+  if [[ -n "${ANTIGRAVITY_HELPER_NODE:-}" ]]; then
+    if node_supports_sqlite "${ANTIGRAVITY_HELPER_NODE}"; then
+      printf '%s\n' "${ANTIGRAVITY_HELPER_NODE}"
+      return 0
+    fi
+  fi
+
+  local path_node=""
+  path_node="$(command -v node 2>/dev/null || true)"
+  if [[ -n "$path_node" ]] && node_supports_sqlite "$path_node"; then
+    printf '%s\n' "$path_node"
+    return 0
+  fi
+
+  local candidates=(
+    "$HOME/.local/bin/node"
+    "/opt/homebrew/bin/node"
+    "/opt/homebrew/opt/node@24/bin/node"
+    "/opt/homebrew/opt/node@22/bin/node"
+    "/usr/local/bin/node"
+    "$HOME/.volta/bin/node"
+    "$HOME/.asdf/shims/node"
+    "$HOME/.fnm/current/bin/node"
+  )
+  for candidate in "${candidates[@]}"; do
+    [[ -x "$candidate" ]] || continue
+    if node_supports_sqlite "$candidate"; then
+      printf '%s\n' "$candidate"
+      return 0
+    fi
+  done
+
+  if [[ -d "$HOME/.nvm/versions/node" ]]; then
+    while IFS= read -r candidate; do
+      [[ -x "$candidate" ]] || continue
+      if node_supports_sqlite "$candidate"; then
+        printf '%s\n' "$candidate"
+        return 0
+      fi
+    done < <(ls -1d "$HOME/.nvm/versions/node"/v*/bin/node 2>/dev/null | sort -Vr)
+  fi
+
+  return 1
+}
+
+NODE_BIN="$(find_node || true)"
+if [[ -z "$NODE_BIN" ]]; then
+  echo "[antigravity-usage-hub] Error: Node.js 22.13+ (with node:sqlite) not found in PATH or standard macOS locations." >&2
+  exit 127
+fi
+
+exec "$NODE_BIN" --disable-warning=ExperimentalWarning "$SERVER_SCRIPT" "$@"

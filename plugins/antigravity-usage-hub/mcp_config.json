@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "usage-hub": {
+      "command": "bash",
+      "args": [
+        "${PLUGIN_ROOT}/bin/start-server",
+        "--data_dir=${PLUGIN_DATA}"
+      ]
+    }
+  }
+}
