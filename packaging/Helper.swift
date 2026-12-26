@@ -2,7 +2,7 @@ import AppKit
 import Darwin
 import Foundation
 
-final class HelperDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
+final class HelperDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSMenuDelegate {
     private var statusItem: NSStatusItem!
     private let statusLine = NSMenuItem(title: "正在启动汉化…", action: nil, keyEquivalent: "")
     private let titleModeLine = NSMenuItem(title: "", action: nil, keyEquivalent: "")
@@ -13,10 +13,26 @@ final class HelperDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidatio
     private var runner: Process?
     private var runnerLog: FileHandle?
     private var timer: Timer?
+    private struct FileSignature: Equatable {
+        let dev: Int32
+        let inode: UInt64
+        let size: off_t
+        let mtimeSec: Int
+        let mtimeNsec: Int
+    }
+    private var supportDirSource: DispatchSourceFileSystemObject?
+    private var statusFileSource: DispatchSourceFileSystemObject?
+    private var watchedStatusDev: Int32?
+    private var watchedStatusInode: UInt64?
+    private var pendingStatusRefresh: DispatchWorkItem?
+    private var cachedStatusSignature: FileSignature?
+    private var cachedStatusPID: pid_t?
+    private var cachedRunnerStatus: RunnerStatus?
     private var wantsTranslation = true
     private var isQuitting = false
     private var stopping = false
     private var launching = false
+    private var reloading = false
     private var lastError: String?
     private var launchNotice: (message: String, pid: pid_t?)?
     private var restartingPID: pid_t?
@@ -34,6 +50,9 @@ final class HelperDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidatio
         FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent("Library/Application Support/AntigravityChineseHelper", isDirectory: true)
     }
+    private var socketURL: URL {
+        supportFolder.appendingPathComponent("helper.sock")
+    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
@@ -42,6 +61,7 @@ final class HelperDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidatio
         statusItem.button?.toolTip = "Antigravity 汉化助手"
 
         let menu = NSMenu()
+        menu.delegate = self
         statusLine.isEnabled = false
         menu.addItem(statusLine)
         titleModeLine.isEnabled = false
@@ -71,9 +91,136 @@ final class HelperDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidatio
         } else {
             launchAntigravity()
         }
-        timer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
+        startStatusFileWatcher()
+        let refreshTimer = Timer.scheduledTimer(withTimeInterval: 15, repeats: true) { [weak self] _ in
             self?.refreshStatus()
         }
+        refreshTimer.tolerance = 5
+        timer = refreshTimer
+    }
+
+    func menuWillOpen(_ menu: NSMenu) {
+        refreshStatus()
+    }
+
+    private func invalidateStatusCache() {
+        cachedStatusSignature = nil
+        cachedStatusPID = nil
+        cachedRunnerStatus = nil
+    }
+
+    private func fileSignature(atPath path: String) -> FileSignature? {
+        var st = Darwin.stat()
+        guard stat(path, &st) == 0 else { return nil }
+        return FileSignature(
+            dev: st.st_dev,
+            inode: st.st_ino,
+            size: st.st_size,
+            mtimeSec: st.st_mtimespec.tv_sec,
+            mtimeNsec: st.st_mtimespec.tv_nsec
+        )
+    }
+
+    private func scheduleStatusRefresh() {
+        pendingStatusRefresh?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            self?.pendingStatusRefresh = nil
+            self?.refreshStatus()
+        }
+        pendingStatusRefresh = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1, execute: work)
+    }
+
+    private func startStatusFileWatcher() {
+        stopStatusFileWatcher()
+        try? FileManager.default.createDirectory(at: supportFolder, withIntermediateDirectories: true)
+        let dirFD = open(supportFolder.path, O_EVTONLY)
+        if dirFD >= 0 {
+            let source = DispatchSource.makeFileSystemObjectSource(
+                fileDescriptor: dirFD,
+                eventMask: [.write, .rename, .delete, .extend, .attrib, .revoke],
+                queue: .main
+            )
+            source.setEventHandler { [weak self] in
+                guard let self else { return }
+                let flags = source.data
+                if flags.contains(.delete) || flags.contains(.rename) || flags.contains(.revoke) {
+                    self.startStatusFileWatcher()
+                    self.scheduleStatusRefresh()
+                    return
+                }
+                let statusPath = self.supportFolder.appendingPathComponent("status.json").path
+                let current = self.fileSignature(atPath: statusPath)
+                if let current {
+                    // Rebind vnode source if status.json was created or atomically replaced (new inode/dev).
+                    let inodeChanged = self.statusFileSource == nil ||
+                        self.watchedStatusInode != current.inode ||
+                        self.watchedStatusDev != current.dev
+                    if inodeChanged {
+                        self.watchStatusFile()
+                        self.scheduleStatusRefresh()
+                    } else if current != self.cachedStatusSignature {
+                        self.scheduleStatusRefresh()
+                    }
+                } else if self.statusFileSource != nil || self.cachedStatusSignature != nil {
+                    self.statusFileSource?.cancel()
+                    self.statusFileSource = nil
+                    self.watchedStatusInode = nil
+                    self.watchedStatusDev = nil
+                    self.scheduleStatusRefresh()
+                }
+            }
+            source.setCancelHandler {
+                close(dirFD)
+            }
+            supportDirSource = source
+            source.resume()
+        }
+        watchStatusFile()
+    }
+
+    private func watchStatusFile() {
+        statusFileSource?.cancel()
+        statusFileSource = nil
+        watchedStatusInode = nil
+        watchedStatusDev = nil
+        let statusPath = supportFolder.appendingPathComponent("status.json").path
+        let fileFD = open(statusPath, O_EVTONLY)
+        guard fileFD >= 0 else { return }
+        var st = Darwin.stat()
+        if Darwin.fstat(fileFD, &st) == 0 {
+            watchedStatusDev = st.st_dev
+            watchedStatusInode = st.st_ino
+        }
+        let source = DispatchSource.makeFileSystemObjectSource(
+            fileDescriptor: fileFD,
+            eventMask: [.write, .extend, .attrib, .rename, .delete, .revoke],
+            queue: .main
+        )
+        source.setEventHandler { [weak self] in
+            guard let self else { return }
+            let flags = source.data
+            if flags.contains(.delete) || flags.contains(.rename) || flags.contains(.revoke) {
+                self.watchStatusFile()
+            }
+            self.scheduleStatusRefresh()
+        }
+        source.setCancelHandler {
+            close(fileFD)
+        }
+        statusFileSource = source
+        source.resume()
+    }
+
+    private func stopStatusFileWatcher() {
+        pendingStatusRefresh?.cancel()
+        pendingStatusRefresh = nil
+        statusFileSource?.cancel()
+        statusFileSource = nil
+        watchedStatusInode = nil
+        watchedStatusDev = nil
+        supportDirSource?.cancel()
+        supportDirSource = nil
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
@@ -122,7 +269,7 @@ final class HelperDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidatio
             return
         }
         guard let node = nodeExecutable() else {
-            lastError = "未找到 Node.js 22 或更新版本，打开说明查看运行要求"
+            lastError = "未找到 Node.js 22 或更新版本，请点击“打开使用说明”查看运行要求"
             refreshStatus()
             return
         }
@@ -149,6 +296,8 @@ final class HelperDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidatio
             }
             try process.run()
             runner = process
+            invalidateStatusCache()
+            watchStatusFile()
             lastError = nil
             statusLine.title = "正在连接 Antigravity…"
         } catch {
@@ -161,6 +310,7 @@ final class HelperDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidatio
 
     private func runnerExited(_ finished: Process, startedAt: TimeInterval, retryAttempt: Int) {
         guard runner === finished else { return }
+        invalidateStatusCache()
         try? runnerLog?.close()
         runnerLog = nil
         let delays = [2, 5, 15]
@@ -168,7 +318,7 @@ final class HelperDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidatio
         let crashed = finished.terminationReason == .uncaughtSignal || finished.terminationStatus != 0
         if wantsTranslation, !stopping, !isQuitting, crashed, nextAttempt < delays.count {
             let delay = delays[nextAttempt]
-            lastError = "汉化后台意外退出（\(finished.terminationStatus)），\(delay) 秒后自动重试"
+            lastError = "汉化后台意外退出（退出码 \(finished.terminationStatus)），\(delay) 秒后自动重试"
             DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(delay)) { [weak self] in
                 // Manual restart replaces this process. Pausing clears it.
                 guard let self = self, self.runner === finished else { return }
@@ -177,8 +327,8 @@ final class HelperDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidatio
         } else {
             runner = nil
             if wantsTranslation, !stopping, !isQuitting {
-                lastError = crashed ? "汉化后台连续退出，请检查 helper.log 后点“重新加载词库”重试"
-                                    : "汉化后台已停止，点“重新加载词库”恢复"
+                lastError = crashed ? "汉化后台连续退出，请检查 helper.log 后点击“重新加载词库”重试"
+                                    : "汉化后台已停止，请点击“重新加载词库”恢复"
             }
         }
         refreshStatus()
@@ -195,7 +345,7 @@ final class HelperDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidatio
         process.terminate()
         DispatchQueue.main.asyncAfter(deadline: .now() + shutdownGracePeriod) {
             if process.isRunning {
-                let message = "恢复英文的等待时间已结束，结束汉化助手进程。\n"
+                let message = "恢复英文超时，强制结束汉化助手进程。\n"
                 if let data = message.data(using: .utf8) { try? self.runnerLog?.write(contentsOf: data) }
                 kill(process.processIdentifier, SIGKILL)
             }
@@ -205,6 +355,7 @@ final class HelperDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidatio
             DispatchQueue.main.async {
                 if self.runner === process { self.runner = nil }
                 self.stopping = false
+                self.invalidateStatusCache()
                 try? self.runnerLog?.close()
                 self.runnerLog = nil
                 completion()
@@ -215,7 +366,7 @@ final class HelperDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidatio
     private func refreshStatus() {
         defer { statusItem.button?.toolTip = "Antigravity 汉化助手：\(statusLine.title)" }
         toggleItem.title = wantsTranslation ? "暂停汉化并恢复英文" : "恢复汉化"
-        toggleItem.isEnabled = !stopping && !launching && restartingPID == nil
+        toggleItem.isEnabled = !stopping && !launching && !reloading && restartingPID == nil
         launchItem.title = launching ? "正在启动 Antigravity…" : "通过助手启动 Antigravity"
         launchItem.isEnabled = canLaunchAntigravity
         restartItem.isHidden = true
@@ -226,6 +377,10 @@ final class HelperDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidatio
         }
         if !wantsTranslation {
             statusLine.title = "已暂停 · 英文界面"
+            return
+        }
+        if reloading {
+            statusLine.title = "正在重新加载词库…"
             return
         }
         if let error = lastError {
@@ -276,10 +431,27 @@ final class HelperDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidatio
     }
 
     private func readRunnerStatus() -> RunnerStatus? {
+        guard let runner, runner.isRunning else {
+            invalidateStatusCache()
+            return nil
+        }
         let path = supportFolder.appendingPathComponent("status.json")
-        guard let runner, runner.isRunning, let data = try? Data(contentsOf: path),
+        let signature = fileSignature(atPath: path.path)
+        let pid = runner.processIdentifier
+        if let cached = cachedRunnerStatus,
+           cachedStatusPID == pid,
+           let signature, signature == cachedStatusSignature {
+            return cached
+        }
+        guard let data = try? Data(contentsOf: path),
               let status = try? JSONDecoder().decode(RunnerStatus.self, from: data),
-              status.pid == runner.processIdentifier else { return nil }
+              status.pid == pid else {
+            invalidateStatusCache()
+            return nil
+        }
+        cachedStatusSignature = signature
+        cachedStatusPID = pid
+        cachedRunnerStatus = status
         return status
     }
 
@@ -358,10 +530,10 @@ final class HelperDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidatio
         launchNotice = nil
         if runner?.isRunning != true { startRunner() }
         refreshStatus()
-        waitForLaunchRunner(until: Date().addingTimeInterval(5))
+        waitForLaunchRunner(until: ProcessInfo.processInfo.systemUptime + 5)
     }
 
-    private func waitForLaunchRunner(until deadline: Date) {
+    private func waitForLaunchRunner(until deadline: TimeInterval) {
         guard !isQuitting, wantsTranslation, !stopping else {
             launching = false
             refreshStatus()
@@ -371,12 +543,12 @@ final class HelperDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidatio
             finishLaunch(message: lastError ?? "汉化助手未能启动，请先恢复汉化后重试。", failed: true)
             return
         }
-        if FileManager.default.fileExists(atPath: supportFolder.appendingPathComponent("helper.sock").path) {
-            runLaunchCommand()
+        if FileManager.default.fileExists(atPath: socketURL.path) {
+            runLaunchCommand(retryDeadline: deadline)
             return
         }
-        guard Date() < deadline else {
-            finishLaunch(message: "等待汉化助手启动超时，请重新加载助手后重试。", failed: true)
+        guard ProcessInfo.processInfo.systemUptime < deadline else {
+            finishLaunch(message: "等待汉化助手启动超时，请点击“重新加载词库”或退出后重新打开汉化助手再试。", failed: true)
             return
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in
@@ -384,39 +556,53 @@ final class HelperDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidatio
         }
     }
 
-    private func runLaunchCommand() {
-        guard let node = nodeExecutable() else {
-            finishLaunch(message: "未找到 Node.js 22 或更新版本，打开说明查看运行要求。", failed: true)
-            return
-        }
-        let process = Process()
-        let output = Pipe(), errors = Pipe()
-        process.executableURL = node
-        process.arguments = [runtimeFolder.appendingPathComponent("runner.mjs").path, "--launch"]
-        process.currentDirectoryURL = runtimeFolder
-        process.standardOutput = output
-        process.standardError = errors
-        DispatchQueue.global(qos: .userInitiated).async {
+    private func runLaunchCommand(retryDeadline: TimeInterval) {
+        let targetSocket = socketURL
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             do {
-                try process.run()
-                // The CLI returns one JSON reply, or a short error on stderr.
-                let data = output.fileHandleForReading.readDataToEndOfFile()
-                let errorData = errors.fileHandleForReading.readDataToEndOfFile()
-                process.waitUntilExit()
-                let errorText = String(data: errorData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let data = try HelperIPC.send(.launch, socketURL: targetSocket)
                 DispatchQueue.main.async {
-                    if process.terminationStatus != 0 {
-                        self.finishLaunch(message: errorText.isEmpty ? "启动 Antigravity 失败。" : errorText, failed: true)
-                    } else if let reply = try? JSONDecoder().decode(LaunchReply.self, from: data) {
+                    guard let self else { return }
+                    if let reply = try? JSONDecoder().decode(LaunchReply.self, from: data) {
                         self.logRecovery(reply.launched ? "已启动汉化 Desktop" : "本次没有启动新 Desktop：\(reply.message)")
                         self.finishLaunch(message: reply.message, failed: false)
                     } else {
                         self.finishLaunch(message: "无法读取 Antigravity 启动结果。", failed: true)
                     }
                 }
+            } catch HelperIPC.IPCError.notConnected {
+                DispatchQueue.main.async {
+                    guard let self else { return }
+                    guard !self.isQuitting, self.wantsTranslation, !self.stopping else {
+                        self.launching = false
+                        self.refreshStatus()
+                        return
+                    }
+                    if self.runner?.isRunning != true {
+                        self.finishLaunch(
+                            message: self.lastError ?? "汉化助手未能启动，请先恢复汉化后重试。",
+                            failed: true
+                        )
+                        return
+                    }
+                    if ProcessInfo.processInfo.systemUptime < retryDeadline {
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in
+                            self?.waitForLaunchRunner(until: retryDeadline)
+                        }
+                        return
+                    }
+                    self.finishLaunch(
+                        message: "等待汉化助手启动超时，请点击“重新加载词库”或退出后重新打开汉化助手再试。",
+                        failed: true
+                    )
+                }
+            } catch HelperIPC.IPCError.serverError(_, let message) {
+                DispatchQueue.main.async {
+                    self?.finishLaunch(message: message.isEmpty ? "启动 Antigravity 失败。" : message, failed: true)
+                }
             } catch {
                 DispatchQueue.main.async {
-                    self.finishLaunch(message: "启动失败：\(error.localizedDescription)", failed: true)
+                    self?.finishLaunch(message: "启动失败：\(error.localizedDescription)", failed: true)
                 }
             }
         }
@@ -440,30 +626,67 @@ final class HelperDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidatio
     }
 
     @objc private func reloadTranslations() {
-        guard !stopping else { return }
+        guard !stopping, !reloading else { return }
         guard wantsTranslation else { return }
-        guard runner?.isRunning == true else {
+        guard let expectedRunner = runner, expectedRunner.isRunning else {
             startRunner()
             return
         }
-        guard let node = nodeExecutable() else { return }
-        let process = Process()
-        process.executableURL = node
-        process.arguments = [runtimeFolder.appendingPathComponent("runner.mjs").path, "--reload"]
-        process.currentDirectoryURL = runtimeFolder
-        process.standardOutput = runnerLog
-        process.standardError = runnerLog
-        do {
-            try process.run()
-            statusLine.title = "正在重新加载词库…"
-        } catch {
-            lastError = "重新加载失败：\(error.localizedDescription)"
+        let targetSocket = socketURL
+        guard FileManager.default.fileExists(atPath: targetSocket.path) else {
             refreshStatus()
+            return
+        }
+        reloading = true
+        lastError = nil
+        refreshStatus()
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            do {
+                _ = try HelperIPC.send(.reload, socketURL: targetSocket)
+                DispatchQueue.main.async {
+                    guard let self else { return }
+                    self.reloading = false
+                    guard !self.stopping, !self.isQuitting, self.wantsTranslation, self.runner === expectedRunner else {
+                        if !self.isQuitting { self.refreshStatus() }
+                        return
+                    }
+                    self.invalidateStatusCache()
+                    self.lastError = nil
+                    self.refreshStatus()
+                }
+            } catch HelperIPC.IPCError.notConnected {
+                DispatchQueue.main.async {
+                    guard let self else { return }
+                    self.reloading = false
+                    guard !self.stopping, !self.isQuitting, self.wantsTranslation, self.runner === expectedRunner else {
+                        if !self.isQuitting { self.refreshStatus() }
+                        return
+                    }
+                    self.logRecovery("重新加载词库失败：helper.sock 尚未就绪")
+                    if self.runner?.isRunning != true {
+                        self.startRunner()
+                    } else {
+                        self.refreshStatus()
+                    }
+                }
+            } catch {
+                DispatchQueue.main.async {
+                    guard let self else { return }
+                    self.reloading = false
+                    guard !self.stopping, !self.isQuitting, self.wantsTranslation, self.runner === expectedRunner else {
+                        if !self.isQuitting { self.refreshStatus() }
+                        return
+                    }
+                    self.logRecovery("重新加载词库失败：\(error.localizedDescription)")
+                    self.lastError = "重新加载失败：\(error.localizedDescription)"
+                    self.refreshStatus()
+                }
+            }
         }
     }
 
     @objc private func toggleTranslation() {
-        guard !stopping, !launching, restartingPID == nil else { return }
+        guard !stopping, !launching, !reloading, restartingPID == nil else { return }
         wantsTranslation.toggle()
         if wantsTranslation {
             startRunner()
@@ -489,6 +712,7 @@ final class HelperDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidatio
         isQuitting = true
         wantsTranslation = false
         timer?.invalidate()
+        stopStatusFileWatcher()
         guard runner?.isRunning == true else { return .terminateNow }
         stopRunner { NSApp.reply(toApplicationShouldTerminate: true) }
         return .terminateLater

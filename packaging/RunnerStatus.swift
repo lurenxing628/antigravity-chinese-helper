@@ -37,9 +37,25 @@ struct RunnerStatus: Decodable {
         return date >= launchDate && (0...10).contains(now.timeIntervalSince(date))
     }
 
+    private static let knownErrorDescriptions: [String: String] = [
+        "window-connect-failed": "无法连接 Antigravity 窗口",
+        "dictionary-reload-failed": "词库加载失败",
+        "renderer-reload-failed": "窗口汉化刷新失败",
+        "native-ui-reload-failed": "原生界面翻译刷新失败",
+        "renderer-reconnect-failed": "窗口汉化重连失败",
+        "helper-refresh-failed": "状态刷新失败",
+    ]
+
+    private static func localizedErrorDescription(_ code: String?) -> String {
+        guard let trimmed = code?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+            return "请点击“打开使用说明”查看日志"
+        }
+        return knownErrorDescriptions[trimmed] ?? trimmed
+    }
+
     var menuTitle: String {
         if status == "error" {
-            return "汉化遇到问题：" + (lastError ?? "打开说明查看日志")
+            return "汉化遇到问题：" + Self.localizedErrorDescription(lastError)
         }
         if status == "stopped" {
             return "汉化助手已停止"
