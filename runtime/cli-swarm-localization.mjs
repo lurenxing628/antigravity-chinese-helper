@@ -1,4 +1,4 @@
-import { relocateStatusLiteralGroup } from './cli-panel-status-profiles.mjs';
+import { relocateStatusLiteralGroup, relocateStatusLiteralLayouts } from './cli-panel-status-profiles.mjs';
 import { CliCompatibilityError } from './cli-compatibility.mjs';
 import { fileOffsetFor, pageAddress } from './cli-localization.mjs';
 
@@ -114,10 +114,6 @@ const boardLiterals = [
   ["tui.selectedPostStatus", " at ", 0x144, 0x14c, 3, 4, 0x174, "runtime.concatstring5"],
   ["tui.messageStatus", "prev/next post", 0x88, 0x90, 1, 2, 0x9c, "tui.filterHint"],
   ["tui.messageStatus", "open", 0x154, 0x14c, 5, 5],
-  ["tui.fillHints", "restore", 0xc0, 0xbc, 7, 6],
-  ["tui.fillHints", "posts", 0xdc, 0xd8, 7, 6],
-  ["tui.fillHints", "show all", 0xf4, 0xf0, 7, 6],
-  ["tui.fillHints", "back", 0x104, 0x100, 7, 6],
   ["tui.fillHints", "switch pane", 0x1ec, 0x1e4, 9, 9],
   ["tui.fillHints", "restore", 0x268, 0x25c, 10, 9],
   ["tui.fillHints", "zoom", 0x270, 0x260, 11, 10],
@@ -156,6 +152,11 @@ const groupedLiterals = [
     },
     literals:[[0,8,0,1,boardUsage,undefined,namespace],[0x38,0x40,3,4,boardUsage,undefined,namespace]],
     verifiedCalls:[[0x18,'fmt.errorf']]},
+  // 1.6.4 allocates X5 instead of X6 for these four fillHints length immediates.
+  ...['restore', 'posts', 'show all', 'back'].map(original => ({
+    name:target('tui.fillHints'), optional:true, resolve:relocateStatusLiteralLayouts,
+    layouts:[6, 5].map(lr => ({literals:[[0, -4, 7, lr, original, undefined, namespace]]})),
+  })),
 ];
 
 export const cliSwarmLiteralProfiles = [...groupedLiterals,...emptyBoardLiterals,...boardLiterals.map(([name, original, ptr, len, pr, lr, offset, consumer, plural]) => {
@@ -252,11 +253,15 @@ export function collectCliSwarmStateDisplayStrings(buffer, dictionary, metadata)
 const skillDescription = "(Preview & Quota Heavy) Run a swarm: several agents working in parallel on one task, each in its own conversation, collaborating through a shared message board. Use when the work splits into pieces that can be done at the same time, or when a second pair of eyes should check the first pair's work.";
 const pluginDescription = 'Unlock the power of agent swarms.';
 
+const cmdDescription = call(cli + 'commands/commands.CommandDescription');
 const commandDescriptions = [
-  {name:model+'SuggestionModel.View', site:2,
-    words:[0xd63f0020,stack(0x914003fb),stack(0xf9400362),call(model+'truncateToWidth')]},
-  {name:model+'HelpModel.renderCommandsTab', site:1, replayFirst:false,
-    words:[0xd63f0020,stack(0xf90003e0),stack(0xf90003e1),0xaa0103e2,0xaa0003e1,stack(0x910003e0),call(stringConversion)]},
+  {name:model+'SuggestionModel.View', layouts:[0xd63f0020, cmdDescription].map(getter => ({
+    site:2, words:[getter,stack(0x914003fb),stack(0xf9400362),call(model+'truncateToWidth')],
+  }))},
+  {name:model+'HelpModel.renderCommandsTab', layouts:[0xd63f0020, cmdDescription].map(getter => ({
+    site:1, replayFirst:false,
+    words:[getter,stack(0xf90003e0),stack(0xf90003e1),0xaa0103e2,0xaa0003e1,stack(0x910003e0),call(stringConversion)],
+  }))},
   {name:model+'SkillsModel.renderSkillLine', layouts:[
     // Store the translated return before checking the width. The short-text
     // branch reloads this same slot instead of using the converted runes.

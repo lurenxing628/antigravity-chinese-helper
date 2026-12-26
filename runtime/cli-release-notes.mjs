@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { CliCompatibilityError } from './cli-compatibility.mjs';
+import { getCliRodataIndex } from './cli-display.mjs';
 import { relocateStatusLiteralGroup } from './cli-panel-status-profiles.mjs';
 import { pageAddress } from './native-strings.mjs';
 
@@ -20,7 +21,7 @@ function releaseNotes() {
 export function localizeCliReleaseNoteLine(line, {markdown = false, missing} = {}) {
   if (markdown && line === '# Antigravity CLI Changelog') return '# Antigravity CLI 更新说明';
   if (markdown && line === 'The terminal-first surface to interact with Antigravity agents. Stay in your flow without context switching.') {
-    return '在终端与 Antigravity 代理协作，无需切换工作环境。';
+    return '在终端与 Antigravity 智能体协作，无需切换工作环境。';
   }
   const bullet = (markdown ? /^(- )(.+?)(\r?)$/u : /^(· )(.+?)(\r?)$/u).exec(line);
   if (!bullet) return line;
@@ -82,18 +83,67 @@ export function inspectCliChangelogStorage(binary, metadata) {
   const codeAddress = Math.ceil(asset.address / 4096) * 4096;
   const codeEnd = Math.floor(end / 4096) * 4096;
   if (codeAddress >= codeEnd) return null;
+  const startHi = Math.floor(asset.address / 0x100000000);
+  const endHi = Math.floor(end / 0x100000000);
+  const startLo = asset.address >>> 0;
+  const endLo = end >>> 0;
+  const assetBig = BigInt(asset.address), endBig = BigInt(end);
   for (const segment of metadata.segments) {
-    for (let p = segment.fileOffset; p + 8 <= segment.fileOffset + segment.fileSize; p += 8) {
-      const value = binary.readUInt32LE(p + 4) * 0x100000000 + binary.readUInt32LE(p);
-      if (value >= asset.address && value < end && p !== asset.headerFileOffset) return null;
+    const segStart = segment.fileOffset;
+    const count = Math.floor(segment.fileSize / 8);
+    if (!count) continue;
+    const aligned8 = ((binary.byteOffset + segStart) & 7) === 0;
+    const headerIdx = asset.headerFileOffset >= segStart && asset.headerFileOffset < segStart + count * 8 &&
+      ((asset.headerFileOffset - segStart) & 7) === 0 ? ((asset.headerFileOffset - segStart) >>> 3) : -1;
+    if (aligned8 && startHi === endHi) {
+      const u32 = new Uint32Array(binary.buffer, binary.byteOffset + segStart, count * 2);
+      const len2 = count * 2, limit = len2 - 7;
+      let j = 1;
+      for (; j < limit; j += 8) {
+        if (u32[j] === startHi) { const lo = u32[j - 1]; if (lo >= startLo && lo < endLo && (j >>> 1) !== headerIdx) return null; }
+        if (u32[j + 2] === startHi) { const lo = u32[j + 1]; if (lo >= startLo && lo < endLo && ((j + 2) >>> 1) !== headerIdx) return null; }
+        if (u32[j + 4] === startHi) { const lo = u32[j + 3]; if (lo >= startLo && lo < endLo && ((j + 4) >>> 1) !== headerIdx) return null; }
+        if (u32[j + 6] === startHi) { const lo = u32[j + 5]; if (lo >= startLo && lo < endLo && ((j + 6) >>> 1) !== headerIdx) return null; }
+      }
+      for (; j < len2; j += 2) {
+        if (u32[j] === startHi) { const lo = u32[j - 1]; if (lo >= startLo && lo < endLo && (j >>> 1) !== headerIdx) return null; }
+      }
+    } else if (aligned8) {
+      const u64 = new BigUint64Array(binary.buffer, binary.byteOffset + segStart, count);
+      for (let i = 0; i < count; i++) {
+        const value = u64[i];
+        if (value >= assetBig && value < endBig && i !== headerIdx) return null;
+      }
+    } else {
+      for (let p = segStart; p + 8 <= segStart + segment.fileSize; p += 8) {
+        const value = binary.readUInt32LE(p + 4) * 0x100000000 + binary.readUInt32LE(p);
+        if (value >= asset.address && value < end && p !== asset.headerFileOffset) return null;
+      }
     }
   }
   const firstPage = Math.floor(asset.address / 4096) * 4096;
-  for (const section of text.sections.filter(s => ['__text', '__stubs', '__stub_helper'].includes(s.name))) {
-    for (let off = 0; off + 4 <= section.size; off += 4) {
-      const word = binary.readUInt32LE(section.fileOffset + off);
+  const rodataIndex = getCliRodataIndex(binary, metadata);
+  if (rodataIndex) {
+    const startPage = Math.floor((firstPage - rodataIndex.roStartPage) / 4096);
+    const endPage = Math.floor((codeEnd - rodataIndex.roStartPage) / 4096);
+    for (let p = Math.max(0, startPage); p < endPage && p < rodataIndex.referencedRoPages.length; p++) {
+      if (rodataIndex.referencedRoPages[p]) return null;
+    }
+    const assetOff = asset.address - rodataIndex.roStart, codeEndOff = codeEnd - rodataIndex.roStart;
+    for (const off of rodataIndex.adrOffs) {
+      if (off >= assetOff && off < codeEndOff) return null;
+    }
+  }
+  const codeSections = rodataIndex ? ['__stubs', '__stub_helper'] : ['__text', '__stubs', '__stub_helper'];
+  for (const section of text.sections.filter(s => codeSections.includes(s.name))) {
+    const wordCount = section.size >>> 2;
+    if (!wordCount) continue;
+    const aligned4 = ((binary.byteOffset + section.fileOffset) & 3) === 0;
+    const words = aligned4 ? new Uint32Array(binary.buffer, binary.byteOffset + section.fileOffset, wordCount) : null;
+    for (let i = 0; i < wordCount; i++) {
+      const word = words ? words[i] : binary.readUInt32LE(section.fileOffset + i * 4);
       if ((word & 0x1f000000) !== 0x10000000) continue;
-      const pc = section.address + off;
+      const pc = section.address + i * 4;
       if (word >>> 31) {
         const address = pageAddress(word, pc);
         if (address >= firstPage && address < codeEnd) return null;
@@ -110,6 +160,7 @@ export function inspectCliChangelogStorage(binary, metadata) {
 }
 
 const model = 'google3/third_party/jetski/cli/model/model.ChangelogModel.Init.func1';
+const modelUpdate = 'google3/third_party/jetski/cli/model/model.ChangelogModel.Update';
 const sharedRenderer = 'google3/third_party/jetski/cli/model/model.renderChangelog';
 const render = 'google3/third_party/jetski/cli/render/render.Markdown';
 const cached = 'google3/third_party/jetski/cli/changelog/changelog.readCachedChangelog';
@@ -121,17 +172,37 @@ function markdownOwner(metadata) {
 
 export function releaseNoteProfiles(metadata) {
   return [
-    ...[[markdownOwner(metadata), 'Warning: Markdown rendering failed: '], [model, 'Error loading changelog: ']]
-      .map(([name, text]) => ({
-        name, allVariants:true, literals:[[0,-16,1,2,text]], verifiedCalls:[[8,'runtime.concatstring2']],
-      })),
+    {
+      name:markdownOwner(metadata), allVariants:true,
+      literals:[[0,-16,1,2,'Warning: Markdown rendering failed: ']],
+      verifiedCalls:[[8,'runtime.concatstring2']],
+      optional:true, resolve:relocateStatusLiteralGroup,
+    },
+    {
+      name:model, allVariants:true,
+      literals:[[0,-16,1,2,'Error loading changelog: ']],
+      verifiedCalls:[[8,'runtime.concatstring2']],
+      optional:true,
+      resolve(buffer, meta, profile) {
+        // 1.6.2 moved "Error loading changelog: " from Init.func1 into Update.
+        try { return relocateStatusLiteralGroup(buffer, meta, profile); }
+        catch (error) {
+          if (!(error instanceof CliCompatibilityError) || !meta.functions.has(modelUpdate)) throw error;
+          if (profile.variant && profile.variant !== meta.functions.get(model)) {
+            return {...profile, literals:[], verifiedCalls:[]};
+          }
+          return relocateStatusLiteralGroup(buffer, meta, {...profile, name:modelUpdate, variant:undefined});
+        }
+      },
+    },
     ...[
       ['failed to get cache path and no fallback available: %w', 0x40, 0x78, 0x58],
       ['failed to read cache and no fallback available: %w. See online changelog at: %s', 0x108, 0x13c, 0x11c],
     ].map(([text, first, second, call]) => ({
       name:cached, literals:[[first, first + 8, 0, 1, text],[second, second + 8, 3, 4, text]], verifiedCalls:[[call,'fmt.errorf']],
+      optional:true, resolve:relocateStatusLiteralGroup,
     })),
-  ].map(profile => ({...profile, optional:true, resolve:relocateStatusLiteralGroup}));
+  ];
 }
 
 // The model calls Markdown with the changelog in X0/X1. The three zero

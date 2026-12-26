@@ -38,10 +38,14 @@ function findTipBodySite(buffer, metadata) {
   }
   const tip = uniqueFunction(metadata, profile.name), prefixOffset = profile.literals[0][0];
   // Both tip selection paths load the body into X3/X4 just before the prefix.
-  const bodyWords = [0xf86578c3, 0xf94004e4, 0xaa1f03e0];
+  const bodyLayouts = [
+    [0xf86578c3, 0xf94004e4, 0xaa1f03e0],
+    [0x8b0510c5, 0xa94010a3, 0xaa1f03e0],
+  ];
   const offset = prefixOffset - 8;
-  if (prefixOffset < 12 || !bodyWords.every((word, index) =>
-    buffer.readUInt32LE(tip.fileOffset + prefixOffset - 12 + index * 4) === word)) return null;
+  const bodyWords = prefixOffset >= 12 && bodyLayouts.find(words =>
+    words.every((word, index) => buffer.readUInt32LE(tip.fileOffset + prefixOffset - 12 + index * 4) === word));
+  if (!bodyWords) return null;
   return {rva:tip.rva + offset, fileOffset:tip.fileOffset + offset, word:bodyWords[1],
     pointerRegister:3, lengthRegister:4, replayFirst:true};
 }
@@ -108,21 +112,34 @@ export function collectCliDisplayStrings(buffer, dictionary, metadata = inspectN
   }
   // KeyHint.Action is display text. NewKeyHint also receives keybinding IDs,
   // so translate only when the two renderers load Action from the hint value.
-  for (const [suffix, offset, pointerRegister, lengthRegister, expected] of [
-    ['NavHints', 0x1f4, 3, 6, [0xa9411863, 0xf9029fe6, 0xf90537e3, 0x8b011003,
-      0xf90533e3, 0x912aa3fb, 0xa9001764, 0x910023e3, 0x911523e4,
-      ...hintStyleCopy, 0x912aa3e0, 0xb24003e1, 0xaa0103e2]],
-    ['NavHintsWrap', 0x2b4, 5, 6, [0xa9411845, 0xf902d3e6, 0xf90437e5,
-      0x912d63fb, 0xa9001363, 0x910023e3, 0x911723e4,
-      ...hintStyleCopy, 0x912d63e0, 0xb24003e1, 0xaa0103e2]],
+  for (const [role, variants] of [
+    ['导航提示 NavHints', [
+      ['NavHints', 0x1f4, 3, 6, [0xa9411863, 0xf9029fe6, 0xf90537e3, 0x8b011003,
+        0xf90533e3, 0x912aa3fb, 0xa9001764, 0x910023e3, 0x911523e4,
+        ...hintStyleCopy, 0x912aa3e0, 0xb24003e1, 0xaa0103e2]],
+      ['renderNavHints', 0x2c0, 5, 6, [0xa94118e5, 0xf902b7e6, 0xf90803e5, 0x8b081005,
+        0xf907ffe5, 0x912b43fb, 0xa9001363, 0x910023e3, 0x9115e3e4,
+        ...hintStyleCopy, 0x912b43e0, 0xb24003e1, 0xaa0103e2]],
+    ]],
+    ['导航提示 NavHintsWrap', [
+      ['NavHintsWrap', 0x2b4, 5, 6, [0xa9411845, 0xf902d3e6, 0xf90437e5,
+        0x912d63fb, 0xa9001363, 0x910023e3, 0x911723e4,
+        ...hintStyleCopy, 0x912d63e0, 0xb24003e1, 0xaa0103e2]],
+    ]],
   ]) {
-    const name = `google3/third_party/jetski/cli/render/render.${suffix}`, helper = uniqueFunction(metadata, name);
-    const valid = fn && helper && offset + (expected.length + 1) * 4 <= helper.size &&
-      expected.every((word, index) => buffer.readUInt32LE(helper.fileOffset + offset + index * 4) === word) &&
-      branchTarget(buffer.readUInt32LE(helper.fileOffset + offset + expected.length * 4),
-        helper.rva + offset + expected.length * 4) === fn.rva;
-    record('导航提示 ' + suffix, valid && {rva:helper.rva + offset, fileOffset:helper.fileOffset + offset,
-      word:expected[0], pointerRegister, lengthRegister, replayFirst:true});
+    let matched = false;
+    for (const [suffix, offset, pointerRegister, lengthRegister, expected] of variants) {
+      const name = `google3/third_party/jetski/cli/render/render.${suffix}`, helper = uniqueFunction(metadata, name);
+      if (fn && helper && offset + (expected.length + 1) * 4 <= helper.size &&
+          expected.every((word, index) => buffer.readUInt32LE(helper.fileOffset + offset + index * 4) === word) &&
+          branchTarget(buffer.readUInt32LE(helper.fileOffset + offset + expected.length * 4),
+            helper.rva + offset + expected.length * 4) === fn.rva) {
+        matched = {rva:helper.rva + offset, fileOffset:helper.fileOffset + offset,
+          word:expected[0], pointerRegister, lengthRegister, replayFirst:true};
+        break;
+      }
+    }
+    record(role, matched);
   }
   const truncate = uniqueFunction(metadata, 'google3/third_party/jetski/cli/model/model.truncateToWidth');
   const truncateMatches = truncate && truncate.size >= 12 && buffer.readUInt32LE(truncate.fileOffset) === 0xf9400b90 &&
@@ -157,17 +174,42 @@ export function collectCliDisplayStrings(buffer, dictionary, metadata = inspectN
   const boxString = uniqueFunction(metadata, 'runtime.convTstring');
   // Timer/cron status is a separate system string. Prompt is already boxed
   // into the first fmt argument; translate only the second status argument.
-  const scheduleName = 'google3/third_party/oneharness/internal/tools/tools.scheduleRenderInfo';
-  const schedule = uniqueFunction(metadata, scheduleName);
-  const scheduleMatches = schedule && boxString && schedule.size >= 0x19c &&
-    buffer.readUInt32LE(schedule.fileOffset + 0x34) === 0xa914afea &&
-    buffer.readUInt32LE(schedule.fileOffset + 0x180) === 0xa95387e0 &&
-    branchTarget(buffer.readUInt32LE(schedule.fileOffset + 0x184),schedule.rva + 0x184) === boxString.rva &&
-    buffer.readUInt32LE(schedule.fileOffset + 0x190) === 0xa90c83e2 &&
-    buffer.readUInt32LE(schedule.fileOffset + 0x194) === 0xa95487e0 &&
-    branchTarget(buffer.readUInt32LE(schedule.fileOffset + 0x198),schedule.rva + 0x198) === boxString.rva;
-  record('定时任务状态', scheduleMatches && {rva:schedule.rva + 0x194, fileOffset:schedule.fileOffset + 0x194,
-    word:0xa95487e0, pointerRegister:0, lengthRegister:1, replayFirst:true});
+  const schedule = uniqueFunction(metadata, 'google3/third_party/oneharness/internal/tasks/tasks.scheduleRenderInfo') ??
+    uniqueFunction(metadata, 'google3/third_party/oneharness/internal/tools/tools.scheduleRenderInfo');
+  let scheduleSite = null;
+  if (schedule && boxString) {
+    const sw = offset => buffer.readUInt32LE(schedule.fileOffset + offset);
+    const hasPairedSpill = schedule.size >= 0x38 && ((sw(0x34) & 0xffc07fff) >>> 0) === 0xa9002fea;
+    const hasSplitSpill = schedule.size >= 0x3c &&
+      ((sw(0x30) & 0xffc003ff) >>> 0) === 0xf90003ea &&
+      ((sw(0x38) & 0xffc003ff) >>> 0) === 0xf90003eb &&
+      (((sw(0x30) >>> 10) & 0xfff) + 1) === ((sw(0x38) >>> 10) & 0xfff);
+    const splitStatusSlot = hasSplitSpill ? ((sw(0x30) >>> 10) & 0xfff) : -1;
+    const candidates = [];
+    for (let offset = 0x100; (hasPairedSpill || hasSplitSpill) && offset + 28 <= schedule.size; offset += 4) {
+      if (hasPairedSpill &&
+          ((sw(offset) & 0xffc07fff) >>> 0) === 0xa94007e0 &&
+          branchTarget(sw(offset + 4), schedule.rva + offset + 4) === boxString.rva &&
+          ((sw(offset + 16) & 0xffc07fff) >>> 0) === 0xa90003e2 &&
+          ((sw(offset + 20) & 0xffc07fff) >>> 0) === 0xa94007e0 &&
+          branchTarget(sw(offset + 24), schedule.rva + offset + 24) === boxString.rva) {
+        candidates.push({rva:schedule.rva + offset + 20, fileOffset:schedule.fileOffset + offset + 20,
+          word:sw(offset + 20), pointerRegister:0, lengthRegister:1, replayFirst:true});
+      } else if (hasSplitSpill && offset + 32 <= schedule.size &&
+          ((sw(offset) & 0xffc003ff) >>> 0) === 0xf94003e0 &&
+          ((sw(offset + 4) & 0xffc003ff) >>> 0) === 0xf94003e1 &&
+          branchTarget(sw(offset + 8), schedule.rva + offset + 8) === boxString.rva &&
+          ((sw(offset + 20) & 0xffc07fff) >>> 0) === 0xa90003e2 &&
+          ((sw(offset + 24) & 0xffc07fff) >>> 0) === 0xa94007e0 &&
+          ((sw(offset + 24) >>> 15) & 0x7f) === splitStatusSlot &&
+          branchTarget(sw(offset + 28), schedule.rva + offset + 28) === boxString.rva) {
+        candidates.push({rva:schedule.rva + offset + 24, fileOffset:schedule.fileOffset + offset + 24,
+          word:sw(offset + 24), pointerRegister:0, lengthRegister:1, replayFirst:true});
+      }
+    }
+    if (candidates.length === 1) scheduleSite = candidates[0];
+  }
+  record('定时任务状态', scheduleSite);
   if (!sites.length) throw new CliCompatibilityError('CLI 通用显示入口未找到');
   return {imageBase:metadata.imageBase, entries:collectCliLiteralEntries(buffer, metadata, sources),
     site:sites[0], sites, unsupported};
@@ -186,6 +228,7 @@ const settingDisplayValues = [
   'grouped', 'none', 'low', 'high', 'auto', 'accept-edits', 'plan',
   'Queue', 'Send Immediately', 'dictation',
   'auto ($EDITOR)', 'other...',
+  'Context window', 'Model quota', 'Quota reset time',
 ];
 const dynamicSettingHints = [
   'Configure prompt editing keybindings (default or vim) and vim options.',
@@ -216,6 +259,13 @@ const dynamicSettingHints = [
   'Agent never asks for review.',
   'Queue until after the current turn.',
   'Send into the current turn; the agent reads it after its current step.',
+  'Show conversation context window usage (e.g. ctx 420k/1M) on the bottom prompt divider.',
+  'Show conversation context window usage (e.g. ctx 42%) on the bottom prompt divider.',
+  "Show the active model's remaining quota bar and percentage (e.g. ▇ 82%) in the status line.",
+  "Show time until the active model's quota resets (e.g. (3h) with quota, or resets 3h) in the status line.",
+  'View or switch the active business plan for this session.',
+  "Use your AI credits for model calls once your plan's quota runs out",
+  "Inline mode is disabled because it's not supported with Agent View.",
 ];
 const adaptiveSettingHint = "Follows the terminal's background: draws with Color Scheme › Light while it is light and Color Scheme › Dark while it is dark, and switches when the terminal's theme does.";
 
@@ -239,31 +289,75 @@ function findSettingOptionSite(buffer, renderer, equal) {
       return ((low >>> 10) & 0xfff) + ((high >>> 10) & 0xfff) * 4096;
     };
     const label = fieldOffset(matched), value = fieldOffset(matched + 12);
-    if (value === null || label !== value + 16) continue;
-    // Go may allocate other registers to the raw strings. Both layouts select
-    // the display label into X3/X4, after the option identity was compared.
-    const selected = [8,20,24,28,32].map(delta => word(matched + delta));
-    const layouts = [[0xa9400b61,0xa9401b65,0xf100005f,0x9a861044,0x9a851023],
-      [0xa9401762,0xa9401f66,0xf10000bf,0x9a8710a4,0x9a861043]];
-    if (!layouts.some(layout => layout.every((expected,index) => selected[index] === expected))) continue;
-    const fileOffset = renderer.fileOffset + matched;
-    sites.push({rva:renderer.rva + matched + 32, fileOffset:fileOffset + 32, word:word(matched + 32),
-      pointerRegister:3, lengthRegister:4, replayFirst:true, contextFileOffset:fileOffset,
-      originalContext:Buffer.from(buffer.subarray(fileOffset, fileOffset + 36))});
+    if (value !== null && label === value + 16) {
+      // Go may allocate other registers to the raw strings. Both layouts select
+      // the display label into X3/X4, after the option identity was compared.
+      const selected = [8,20,24,28,32].map(delta => word(matched + delta));
+      const layouts = [[0xa9400b61,0xa9401b65,0xf100005f,0x9a861044,0x9a851023],
+        [0xa9401762,0xa9401f66,0xf10000bf,0x9a8710a4,0x9a861043]];
+      if (layouts.some(layout => layout.every((expected,index) => selected[index] === expected))) {
+        const fileOffset = renderer.fileOffset + matched;
+        sites.push({rva:renderer.rva + matched + 32, fileOffset:fileOffset + 32, word:word(matched + 32),
+          pointerRegister:3, lengthRegister:4, replayFirst:true, contextFileOffset:fileOffset,
+          originalContext:Buffer.from(buffer.subarray(fileOffset, fileOffset + 36))});
+      }
+      continue;
+    }
+    // 1.5.29+ reloads the matched option pointer and selects Label vs Value via CSEL into X3/X4.
+    const isStackLdr = (at, reg) => ((word(at) & 0xffc003ff) >>> 0) === ((0xf94003e0 | reg) >>> 0);
+    if (isStackLdr(matched, 2) && word(matched + 4) === 0xf9400c42 &&
+        word(matched + 8) === 0xf100005f && isStackLdr(matched + 12, 5) &&
+        word(matched + 16) === 0x9a851044 && isStackLdr(matched + 20, 2) &&
+        isStackLdr(matched + 24, 5) && word(matched + 28) === 0x9a851043) {
+      const fileOffset = renderer.fileOffset + matched;
+      sites.push({rva:renderer.rva + matched + 28, fileOffset:fileOffset + 28, word:word(matched + 28),
+        pointerRegister:3, lengthRegister:4, replayFirst:true, contextFileOffset:fileOffset,
+        originalContext:Buffer.from(buffer.subarray(fileOffset, fileOffset + 32))});
+      continue;
+    }
+    // 1.6.0+ splits large-frame stack loads across ADD X27,SP,#p,LSL #12 and LDR Xr,[X27,#o].
+    const isLargeStackLdr = (at, reg) =>
+      ((word(at) & 0xffc003ff) >>> 0) === 0x914003fb &&
+      ((word(at + 4) & 0xffc003ff) >>> 0) === ((0xf9400360 | reg) >>> 0);
+    if (matched + 48 <= renderer.size &&
+        isLargeStackLdr(matched, 2) && word(matched + 8) === 0xf9400c42 &&
+        word(matched + 12) === 0xf100005f && isLargeStackLdr(matched + 16, 5) &&
+        word(matched + 24) === 0x9a851044 && isLargeStackLdr(matched + 28, 2) &&
+        isLargeStackLdr(matched + 36, 5) && word(matched + 44) === 0x9a851043) {
+      const fileOffset = renderer.fileOffset + matched;
+      sites.push({rva:renderer.rva + matched + 44, fileOffset:fileOffset + 44, word:word(matched + 44),
+        pointerRegister:3, lengthRegister:4, replayFirst:true, contextFileOffset:fileOffset,
+        originalContext:Buffer.from(buffer.subarray(fileOffset, fileOffset + 48))});
+    }
   }
   return sites.length === 1 ? sites[0] : null;
 }
 
 const settingOptionPolicy = 'google3/third_party/jetski/cli/store/store.(*Store).IsOptionDisallowed';
+const settingOptionDisabled = 'google3/third_party/jetski/cli/model/model.optionDisabled';
 
-function findSettingOptionListSites(buffer, renderer, policy, concat, render) {
-  if (!renderer || !policy || !concat || !render) return [];
+function findSettingOptionListSites(buffer, renderer, policy, concat, render, optionDisabled = null) {
+  if (!renderer || (!policy && !optionDisabled) || !concat || !render) return [];
   const word = offset => buffer.readUInt32LE(renderer.fileOffset + offset);
-  const calls = (at, fn) => branchTarget(word(at), renderer.rva + at) === fn.rva;
+  const calls = (at, fn) => Boolean(fn) && branchTarget(word(at), renderer.rva + at) === fn.rva;
   const stackLoad = (at, register) => ((word(at) & 0xffc003ff) >>> 0) === ((0xf9400360 | register) >>> 0);
   const matches = [];
   const direct = [];
   for (let at = 0x4c; at + 0x2a0 <= renderer.size; at += 4) {
+    // 1.6.0+ selects Label vs Value into X3/X4 and concatenates the row prefix
+    // before checking model.optionDisabled on the original option value.
+    if (calls(at, optionDisabled) && at >= 0x9c &&
+        word(at - 0x9c) === 0xa9401b65 && word(at - 0x90) === 0xa9402367 &&
+        word(at - 0x8c) === 0xf10000df && word(at - 0x88) === 0x9a8810c4 &&
+        word(at - 0x84) === 0x9a8710a3 && calls(at - 0x70, concat) &&
+        word(at - 0x4c) === 0xa9400b61 && word(at - 0x3c) === 0xa9401363) {
+      const offset = at - 0x84, fileOffset = renderer.fileOffset + offset;
+      direct.push([{functionName:renderer.name, rva:renderer.rva + offset, fileOffset,
+        word:word(offset), pointerRegister:3, lengthRegister:4, replayFirst:true,
+        contextFileOffset:renderer.fileOffset + at - 0x9c,
+        originalContext:Buffer.from(buffer.subarray(renderer.fileOffset + at - 0x9c, renderer.fileOffset + at - 0x6c))}]);
+      continue;
+    }
     // The policy receives Value. Both styled rows then pass the separately
     // selected label as X1/X2 to concatstring2.
     if (!calls(at, policy)) continue;
@@ -287,6 +381,19 @@ function findSettingOptionListSites(buffer, renderer, policy, concat, render) {
           replayFirst:true, contextFileOffset:renderer.fileOffset + at - 0x3c,
           originalContext:Buffer.from(buffer.subarray(renderer.fileOffset + at - 0x3c, renderer.fileOffset + at + 40))};
       }));
+      continue;
+    }
+    // 1.5.29+ selects Label vs Value into X3/X4 and concatenates the row prefix
+    // before checking IsOptionDisallowed on the original option value.
+    if (at >= 0x70 && word(at - 0x70) === 0xa9401b65 && word(at - 0x64) === 0xa9402b67 &&
+        word(at - 0x60) === 0xf10000df && word(at - 0x5c) === 0x9a8a10c4 &&
+        word(at - 0x58) === 0x9a8710a3 && calls(at - 0x44, concat) &&
+        word(at - 0x14) === 0xa9400b61 && word(at - 8) === 0xa9401363) {
+      const offset = at - 0x58, fileOffset = renderer.fileOffset + offset;
+      direct.push([{functionName:renderer.name, rva:renderer.rva + offset, fileOffset,
+        word:word(offset), pointerRegister:3, lengthRegister:4, replayFirst:true,
+        contextFileOffset:renderer.fileOffset + at - 0x70,
+        originalContext:Buffer.from(buffer.subarray(renderer.fileOffset + at - 0x70, renderer.fileOffset + at - 0x40))}]);
       continue;
     }
     const splitStackLoad = (offset, register) => ((word(offset) & 0xffc003ff) >>> 0) === ((0xf94003e0 | register) >>> 0);
@@ -332,6 +439,15 @@ function findGroupedSettingSummarySites(buffer, metadata, renderer) {
   const suffix = Buffer.from(' ›');
   const matches = [];
   const stackLoad = (at, register) => ((word(at) & 0xffc003ff) >>> 0) === (0xf94003e0 + register);
+  const largeStackLoad = (at, register) =>
+    ((word(at) & 0xffc003ff) >>> 0) === 0x914003fb &&
+    ((word(at + 4) & 0xffc003ff) >>> 0) === (0xf9400360 + register);
+  const sameLargeStackSlot = (storeAt, sourceRegister, loadAt, destinationRegister) =>
+    ((word(storeAt) & 0xffc003ff) >>> 0) === 0x914003fb &&
+    word(storeAt) === word(loadAt) &&
+    ((word(storeAt + 4) & 0xffc003ff) >>> 0) === (0xf9000360 + sourceRegister) &&
+    ((word(loadAt + 4) & 0xffc003ff) >>> 0) === (0xf9400360 + destinationRegister) &&
+    (word(storeAt + 4) & 0x003ffc00) === (word(loadAt + 4) & 0x003ffc00);
   for (let marker = 0xe0; marker + 16 <= renderer.size; marker += 4) {
     const displayCall = marker + 12;
     if (!calls(displayCall, concat) ||
@@ -343,13 +459,21 @@ function findGroupedSettingSummarySites(buffer, metadata, renderer) {
     if (!suffix.equals(buffer.subarray(source, source + suffix.length))) continue;
     for (const [distance, spill] of [[0xcc,24], [0xd0,28]]) {
       const widthCall = marker - distance;
-      if (!calls(widthCall, spaced) || !stackLoad(widthCall - 16, 5) || !stackLoad(widthCall - 12, 6) ||
+      if (widthCall < 16 || !calls(widthCall, spaced) || !stackLoad(widthCall - 16, 5) || !stackLoad(widthCall - 12, 6) ||
           word(widthCall - 8) !== 0xaa1f03e0 || !stackLoad(widthCall - 4, 1) ||
           !sameStackSlot(word(widthCall + spill), 1, word(marker - 4), 2) ||
           !sameStackSlot(word(widthCall + spill + 4), 0, word(marker - 8), 1)) continue;
       // The display path appends the marker to the value already rendered
       // with the group's label. Translate before that first concatenation.
       matches.push([widthCall - 12, widthCall - 16, widthCall + spill + 8]);
+    }
+    const largeWidthCall = marker - 0xec;
+    if (largeWidthCall >= 28 && calls(largeWidthCall, spaced) &&
+        largeStackLoad(largeWidthCall - 28, 5) && largeStackLoad(largeWidthCall - 20, 6) &&
+        word(largeWidthCall - 12) === 0xaa1f03e0 && largeStackLoad(largeWidthCall - 8, 1) &&
+        sameLargeStackSlot(largeWidthCall + 28, 1, marker - 8, 2) &&
+        sameLargeStackSlot(largeWidthCall + 36, 0, marker - 16, 1)) {
+      matches.push([largeWidthCall - 16, largeWidthCall - 28, largeWidthCall + 44]);
     }
   }
   if (matches.length !== 1) return [];
@@ -418,13 +542,17 @@ function findSettingSummaryHintSites(buffer, metadata, name) {
 
 /** Translate recognized options and system hints, keeping IDs and custom text. */
 export function collectCliSettingsDisplayStrings(buffer, dictionary, metadata = inspectNativeBinary(buffer)) {
-  const name = 'google3/third_party/jetski/cli/model/model.SettingsModel.renderFieldLines';
+  const nameWithLimit = 'google3/third_party/jetski/cli/model/model.SettingsModel.renderFieldLinesWithLimit';
+  const legacyName = 'google3/third_party/jetski/cli/model/model.SettingsModel.renderFieldLines';
+  const renderer = uniqueFunction(metadata, nameWithLimit) ?? uniqueFunction(metadata, legacyName);
+  const name = renderer?.name ?? legacyName;
   const hintName = 'google3/third_party/jetski/cli/model/model.SettingsModel.wrapHint';
   const summaryName = 'google3/third_party/jetski/cli/model/model.SettingsModel.summaryLines';
-  const renderer = uniqueFunction(metadata, name), policy = uniqueFunction(metadata, settingOptionPolicy);
+  const policy = uniqueFunction(metadata, settingOptionPolicy);
+  const optionDisabled = uniqueFunction(metadata, settingOptionDisabled);
   const optionSite = findSettingOptionSite(buffer, renderer, uniqueFunction(metadata, 'runtime.memequal'));
   const listSites = findSettingOptionListSites(buffer, renderer, policy,
-    uniqueFunction(metadata, 'runtime.concatstring2'), uniqueFunction(metadata, renderName));
+    uniqueFunction(metadata, 'runtime.concatstring2'), uniqueFunction(metadata, renderName), optionDisabled);
   const grouped = uniqueFunction(metadata, 'google3/third_party/jetski/cli/model/model.settingGroups');
   const groupSites = grouped ? findGroupedSettingSummarySites(buffer, metadata, renderer) : [];
   const adaptiveSites = grouped ? findAdaptiveSettingSummarySites(buffer, metadata) : [];
@@ -468,25 +596,334 @@ export function collectCliSettingsDisplayStrings(buffer, dictionary, metadata = 
   return {imageBase:metadata.imageBase,entries,sites,missing,unsupported,matchContent:true};
 }
 
+function decodeLengthImmediate(word) {
+  // MOVZ Xd/Wd, #imm16 (shift 0)
+  if ((word & 0x7fe00000) === 0x52800000) return (word >>> 5) & 0xffff;
+  // ORR Xd, XZR, #logical-immediate (value <= 0xffff requires N=1, width=64)
+  if ((word & 0xffc003e0) === (0xb24003e0 | 0)) {
+    const imms = (word >>> 10) & 63;
+    if (imms >= 16) return null;
+    const immr = (word >>> 16) & 63;
+    if (immr === 0) return (1 << (imms + 1)) - 1;
+    const shift = 64 - immr;
+    return shift + imms + 1 <= 16 ? ((1 << (imms + 1)) - 1) << shift : null;
+  }
+  // ORR Wd, WZR, #logical-immediate (32-bit, N=0; value <= 0xffff requires width=32)
+  if ((word & 0xffc003e0) === 0x320003e0) {
+    const imms = (word >>> 10) & 63;
+    if (imms >= 16) return null;
+    const immr = (word >>> 16) & 31;
+    if (immr === 0) return (1 << (imms + 1)) - 1;
+    const shift = 32 - immr;
+    return shift + imms + 1 <= 16 ? ((1 << (imms + 1)) - 1) << shift : null;
+  }
+  return null;
+}
+
+const rodataIndexCache = new WeakMap();
+
+/**
+ * Single-pass index of __rodata string references from static Go string headers
+ * and __text ADRP+ADD / ADR instructions. Also records referenced __rodata pages
+ * and ADR targets so inspectCliChangelogStorage can reuse the same __text scan.
+ */
+export function getCliRodataIndex(buffer, metadata) {
+  if (typeof metadata?.imageBase !== 'number') return null;
+  const cached = rodataIndexCache.get(metadata);
+  if (cached && cached.buffer === buffer) return cached;
+
+  const textSeg = metadata.segments.find(segment => segment.name === '__TEXT');
+  if (!textSeg) return null;
+  const rodataSections = textSeg.sections.filter(section => section.name === '__rodata');
+  if (rodataSections.length !== 1) return null;
+  const roSec = rodataSections[0];
+  const textSections = textSeg.sections.filter(sec => sec.name === '__text');
+  const textSec = textSections.length === 1 && textSections[0].size >= 4 ? textSections[0] : null;
+  if (!textSec) return null;
+
+  const roStart = roSec.address, roEnd = roStart + roSec.size;
+  const roStartRva = roStart - metadata.imageBase, roEndRva = roEnd - metadata.imageBase;
+  const roStartHi = Math.floor(roStart / 0x100000000);
+  const roEndHi = Math.floor((roEnd - 1) / 0x100000000);
+  const roStartLo = roStart >>> 0, roEndLo = roEnd >>> 0;
+  const roStartBig = BigInt(roStart), roEndBig = BigInt(roEnd);
+
+  // 1. Static Go string headers (ptr, len) in data segments.
+  let dCap = Math.min(327680, Math.max(1024, roSec.size >>> 6));
+  let dOffs = new Int32Array(dCap), dLens = new Uint16Array(dCap), dCount = 0;
+  const pushDataRef = (off, len) => {
+    if (dCount === dCap) {
+      dCap <<= 1;
+      const no = new Int32Array(dCap); no.set(dOffs); dOffs = no;
+      const nl = new Uint16Array(dCap); nl.set(dLens); dLens = nl;
+    }
+    dOffs[dCount] = off;
+    dLens[dCount] = len;
+    dCount++;
+  };
+  for (const segment of metadata.segments) {
+    if (segment.name === '__TEXT' || segment.name === '__LINKEDIT' || segment.name === '__PAGEZERO') continue;
+    for (const sec of segment.sections ?? []) {
+      if (sec.zeroFill || sec.size < 16 || sec.name === '__go_type' || sec.name === '__noptrdata') continue;
+      const startOff = sec.fileOffset + ((8 - (sec.fileOffset & 7)) & 7);
+      const count = Math.floor((sec.fileOffset + sec.size - startOff) / 8);
+      if (count < 2) continue;
+      const aligned8 = ((buffer.byteOffset + startOff) & 7) === 0;
+      if (aligned8 && roStartHi === roEndHi) {
+        const u32 = new Uint32Array(buffer.buffer, buffer.byteOffset + startOff, count * 2);
+        for (let i = 0; i + 1 < count; i++) {
+          if (u32[i * 2 + 1] !== roStartHi) continue;
+          const lo = u32[i * 2];
+          if (lo >= roStartLo && lo < roEndLo && u32[i * 2 + 3] === 0) {
+            const len = u32[i * 2 + 2];
+            if (len > 0 && len <= 0xffff) pushDataRef(lo - roStartLo, len);
+          }
+        }
+      } else if (aligned8) {
+        const u64 = new BigUint64Array(buffer.buffer, buffer.byteOffset + startOff, count);
+        for (let i = 0; i + 1 < count; i++) {
+          const ptr = u64[i];
+          if (ptr >= roStartBig && ptr < roEndBig) {
+            const len = u64[i + 1];
+            if (len > 0n && len <= 0xffffn) pushDataRef(Number(ptr - roStartBig), Number(len));
+          }
+        }
+      } else {
+        for (let i = 0; i + 1 < count; i++) {
+          const off = startOff + i * 8;
+          const ptr = buffer.readBigUInt64LE(off);
+          if (ptr >= roStartBig && ptr < roEndBig) {
+            const len = buffer.readBigUInt64LE(off + 8);
+            if (len > 0n && len <= 0xffffn) pushDataRef(Number(ptr - roStartBig), Number(len));
+          }
+        }
+      }
+    }
+  }
+
+  // 2. Direct code references in __text (ADRP+ADD and ADR).
+  const wordCount = textSec.size >>> 2;
+  const alignedText = ((buffer.byteOffset + textSec.fileOffset) & 3) === 0;
+  const words = alignedText
+    ? new Uint32Array(buffer.buffer, buffer.byteOffset + textSec.fileOffset, wordCount)
+    : null;
+  const textAddr = textSec.address;
+  const textBaseRva = textAddr - metadata.imageBase;
+  const useFastRva = words !== null && textBaseRva >= 0 && roStartRva >= 0 &&
+    textBaseRva + textSec.size <= 0x7fffffff && roEndRva <= 0x7fffffff;
+
+  const roStartPage = Math.floor(roStart / 4096) * 4096;
+  const roEndPage = Math.floor((roEnd - 1) / 4096) * 4096;
+  const roStartPageIdx = useFastRva ? (roStartRva >>> 12) : Math.floor(roStartPage / 4096);
+  const roEndPageIdx = useFastRva ? ((roEndRva - 1) >>> 12) : Math.floor(roEndPage / 4096);
+  const referencedRoPages = new Uint8Array(Math.max(1, roEndPageIdx - roStartPageIdx + 1));
+  const adrOffs = [];
+
+  let tCap = Math.min(524288, Math.max(256, wordCount >>> 5));
+  let tPos = new Int32Array(tCap), tOffs = new Int32Array(tCap), tCount = 0;
+  const pushTextRef = (pos, off) => {
+    if (tCount === tCap) {
+      tCap <<= 1;
+      const np = new Int32Array(tCap); np.set(tPos); tPos = np;
+      const no = new Int32Array(tCap); no.set(tOffs); tOffs = no;
+    }
+    tPos[tCount] = pos;
+    tOffs[tCount] = off;
+    tCount++;
+  };
+
+  if (useFastRva) {
+    const regPage = new Int32Array(32).fill(-1);
+    const regIdx = new Int32Array(32).fill(-100);
+    for (let i = 0; i < wordCount; i++) {
+      const w = words[i];
+      const top = w & 0x9f000000;
+      if (top === (0x90000000 | 0)) {
+        const rd = w & 31;
+        const imm = ((w >>> 5) & 0x7ffff) * 4 + ((w >>> 29) & 3);
+        const delta = (imm << 11) >> 11;
+        const pageIdx = ((textBaseRva + (i << 2)) >>> 12) + delta;
+        if (pageIdx >= roStartPageIdx && pageIdx <= roEndPageIdx) {
+          referencedRoPages[pageIdx - roStartPageIdx] = 1;
+          regPage[rd] = pageIdx;
+          regIdx[rd] = i;
+        } else regPage[rd] = -1;
+        continue;
+      }
+      if ((w & 0xffc00000) === (0x91000000 | 0)) {
+        const rn = (w >>> 5) & 31;
+        const pIdx = regPage[rn];
+        if (pIdx >= 0 && i - regIdx[rn] <= 16) {
+          const rva = (pIdx << 12) + ((w >>> 10) & 0xfff);
+          if (rva >= roStartRva && rva < roEndRva) pushTextRef(i, rva - roStartRva);
+        }
+        regPage[w & 31] = -1;
+        continue;
+      }
+      if (top === 0x10000000) {
+        const imm = ((w >>> 5) & 0x7ffff) * 4 + ((w >>> 29) & 3);
+        const delta = (imm << 11) >> 11;
+        const rva = textBaseRva + (i << 2) + delta;
+        if (rva >= roStartRva && rva < roEndRva) {
+          const roOff = rva - roStartRva;
+          adrOffs.push(roOff);
+          pushTextRef(i, roOff);
+        }
+        regPage[w & 31] = -1;
+      }
+    }
+  } else {
+    const regPage = new Float64Array(32).fill(-1);
+    const regIdx = new Int32Array(32).fill(-100);
+    for (let i = 0; i < wordCount; i++) {
+      const w = words ? words[i] : buffer.readUInt32LE(textSec.fileOffset + i * 4);
+      const top = w & 0x9f000000;
+      if (top === (0x90000000 | 0)) {
+        const rd = w & 31;
+        let delta = ((w >>> 5) & 0x7ffff) * 4 + ((w >>> 29) & 3);
+        if (delta >= 0x100000) delta -= 0x200000;
+        const pcPage = Math.floor((textAddr + i * 4) / 4096) * 4096;
+        const page = pcPage + delta * 4096;
+        if (page >= roStartPage && page <= roEndPage) {
+          referencedRoPages[Math.floor((page - roStartPage) / 4096)] = 1;
+          regPage[rd] = page;
+          regIdx[rd] = i;
+        } else regPage[rd] = -1;
+        continue;
+      }
+      if ((w & 0xffc00000) === (0x91000000 | 0)) {
+        const rn = (w >>> 5) & 31;
+        if (regPage[rn] >= 0 && i - regIdx[rn] <= 16) {
+          const addr = regPage[rn] + ((w >>> 10) & 0xfff);
+          if (addr >= roStart && addr < roEnd) pushTextRef(i, addr - roStart);
+        }
+        regPage[w & 31] = -1;
+        continue;
+      }
+      if (top === 0x10000000) {
+        const imm = ((w >>> 5) & 0x7ffff) * 4 + ((w >>> 29) & 3);
+        const delta = (imm << 11) >> 11;
+        const addr = textAddr + i * 4 + delta;
+        if (addr >= roStart && addr < roEnd) {
+          const roOff = addr - roStart;
+          adrOffs.push(roOff);
+          pushTextRef(i, roOff);
+        }
+        regPage[w & 31] = -1;
+      }
+    }
+  }
+
+  const index = {
+    buffer, roSec, textSec, roStart, roStartPage, roStartRva,
+    words, wordCount, dOffs, dLens, dCount, tPos, tOffs, tCount,
+    referencedRoPages, adrOffs,
+  };
+  // Only cache real-sized binaries; small synthetic unit test fixtures may mutate buffers in place.
+  if (textSec.size >= 65536) rodataIndexCache.set(metadata, index);
+  return index;
+}
+
 /** Reuse literal matching for distinct display roles without sharing their vocabulary. */
 export function collectCliLiteralEntries(buffer, metadata, sources) {
   const rodata = metadata.segments.filter(segment => segment.name === '__TEXT')
     .flatMap(segment => segment.sections.filter(section => section.name === '__rodata'));
   if (rodata.length !== 1) throw new CliCompatibilityError('CLI 固定显示文案区未找到');
   const section = rodata[0], literal = buffer.subarray(section.fileOffset, section.fileOffset + section.size);
-  const unique = new Map();
+  const sourceMap = new Map();
+  let maxLength = 0;
   for (const [original, translated] of sources) {
-    const source = Buffer.from(original), sourceLength = source.length;
-    if (!sourceLength) continue;
-    for (let start = 0; ;) {
-      const found = literal.indexOf(source, start);
-      if (found < 0) break;
-      const sourceRva = section.address - metadata.imageBase + found;
-      if (sourceRva > 0xffffffff || sourceLength > 0xffffffff) throw new Error('CLI 固定显示文案地址超出范围');
-      const key = `${sourceLength}:${sourceRva}`, previous = unique.get(key);
-      if (previous && previous.translated !== translated) throw new Error(`CLI 显示译文冲突：${original}`);
-      unique.set(key, { original, translated, sourceRva, sourceLength });
-      start = found + 1;
+    const length = Buffer.byteLength(original);
+    if (!length) continue;
+    const previous = sourceMap.get(original);
+    if (previous !== undefined && previous !== translated) throw new Error(`CLI 显示译文冲突：${original}`);
+    sourceMap.set(original, translated);
+    if (length > maxLength) maxLength = length;
+  }
+  if (!sourceMap.size) return [];
+
+  const index = getCliRodataIndex(buffer, metadata);
+  const unique = new Map();
+  const baseRva = section.address - metadata.imageBase;
+
+  if (!index) {
+    // Synthetic test fixtures without a __text section keep direct __rodata matching.
+    for (const [original, translated] of sourceMap) {
+      const source = Buffer.from(original), sourceLength = source.length;
+      for (let start = 0; ;) {
+        const found = literal.indexOf(source, start);
+        if (found < 0) break;
+        const sourceRva = baseRva + found;
+        if (sourceRva > 0xffffffff || sourceLength > 0xffffffff) throw new Error('CLI 固定显示文案地址超出范围');
+        const key = `${sourceLength}:${sourceRva}`, previous = unique.get(key);
+        if (previous && previous.translated !== translated) throw new Error(`CLI 显示译文冲突：${original}`);
+        unique.set(key, { original, translated, sourceRva, sourceLength });
+        start = found + 1;
+      }
+    }
+    return [...unique.values()];
+  }
+
+  const roSize = section.size;
+  const validLengths = new Uint8Array(Math.min(maxLength + 1, 65536));
+  const short1 = new Uint8Array(256);
+  const short2 = new Uint8Array(65536);
+  const prefix3 = new Uint8Array(65536);
+  const bloom = new Uint8Array(65536);
+  let hasLen1 = false, hasLen2 = false;
+  for (const original of sourceMap.keys()) {
+    const b = Buffer.from(original, 'utf8');
+    const length = b.length;
+    if (length >= validLengths.length) continue;
+    validLengths[length] = 1;
+    if (length === 1) { hasLen1 = true; short1[b[0]] = 1; }
+    else if (length === 2) { hasLen2 = true; short2[(b[0] << 8) | b[1]] = 1; }
+    else {
+      const h3 = (Math.imul(b[0] | (b[1] << 8) | (b[2] << 16), 2654435761) >>> 16) & 65535;
+      prefix3[h3] = 1;
+    }
+    const h = (Math.imul(length, 2654435761) ^ (b[0] | ((length > 1 ? b[1] : 0) << 8) | (b[length - 1] << 16))) & 65535;
+    bloom[h] = 1;
+  }
+
+  const tryMatch = (roOff, sourceLength) => {
+    if (sourceLength <= 0 || sourceLength >= validLengths.length || !validLengths[sourceLength]) return;
+    if (roOff < 0 || roOff + sourceLength > roSize) return;
+    const b0 = literal[roOff];
+    const b1 = sourceLength > 1 ? literal[roOff + 1] : 0;
+    const h = (Math.imul(sourceLength, 2654435761) ^ (b0 | (b1 << 8) | (literal[roOff + sourceLength - 1] << 16))) & 65535;
+    if (!bloom[h]) return;
+    const sourceRva = baseRva + roOff;
+    if (sourceRva > 0xffffffff || sourceLength > 0xffffffff) throw new Error('CLI 固定显示文案地址超出范围');
+    const key = sourceLength * 0x100000000 + sourceRva;
+    if (unique.has(key)) return;
+    const original = literal.toString('utf8', roOff, roOff + sourceLength);
+    const translated = sourceMap.get(original);
+    if (translated !== undefined) unique.set(key, { original, translated, sourceRva, sourceLength });
+  };
+
+  const { words, wordCount, textSec, dOffs, dLens, dCount, tPos, tOffs, tCount } = index;
+  for (let i = 0; i < dCount; i++) tryMatch(dOffs[i], dLens[i]);
+
+  for (let k = 0; k < tCount; k++) {
+    const roOff = tOffs[k];
+    let ok = false;
+    if (roOff + 2 < roSize) {
+      const h3 = (Math.imul(literal[roOff] | (literal[roOff + 1] << 8) | (literal[roOff + 2] << 16), 2654435761) >>> 16) & 65535;
+      if (prefix3[h3]) ok = true;
+    }
+    if (!ok && hasLen2 && roOff + 1 < roSize && short2[(literal[roOff] << 8) | literal[roOff + 1]]) ok = true;
+    if (!ok && hasLen1 && roOff < roSize && short1[literal[roOff]]) ok = true;
+    if (!ok) continue;
+
+    const center = tPos[k];
+    const start = center > 20 ? center - 20 : 0;
+    const end = center + 12 < wordCount ? center + 12 : wordCount - 1;
+    for (let j = start; j <= end; j++) {
+      if (j === center) continue;
+      const w = words ? words[j] : buffer.readUInt32LE(textSec.fileOffset + j * 4);
+      const len = decodeLengthImmediate(w);
+      if (len !== null && len > 0) tryMatch(roOff, len);
     }
   }
   return [...unique.values()];
@@ -529,7 +966,7 @@ export function applyCliDisplayStrings(buffer, plan, { codeAddress, codeFileOffs
   if (!Number.isSafeInteger(codeFileOffset) || codeFileOffset < 0 || codeFileOffset + codeSize > buffer.length) {
     throw new Error('CLI 显示代码区超出文件');
   }
-  const entries = plan.matchContent ? plan.entries : plan.entries.toSorted((left, right) =>
+  const entries = plan.entries.toSorted((left, right) =>
     left.sourceLength - right.sourceLength || left.sourceRva - right.sourceRva);
   const table = Buffer.alloc(entries.length * 16);
   for (const [index, entry] of entries.entries()) {
@@ -588,17 +1025,50 @@ function displayLookup(plan, site, codeAddress, tableAddress) {
   }
   address(9, plan.imageBase);
   if (plan.matchContent) {
-    // Dedicated UI collectors opt into byte matching; the shared display
-    // hooks keep the literal-address contract for arbitrary rendered text.
-    address(11, tableAddress); constant(12, plan.entries.length);
+    // Dedicated UI collectors opt into byte matching; binary-search the
+    // length-sorted table to locate the matching length bucket, then compare
+    // 8 bytes at a time without modifying NZCV flags.
+    put(0xd35ffc11 | (length << 5)); // lsr x17,length,#31
+    branch('done', 0xb5000011); // cbnz x17,done
+    address(11, tableAddress);
+    constant(10, plan.entries.length);
+    constant(12, 0);
+    put(0xaa0a03ed); // mov x13,x10
+    label('bsearch');
+    put(0xca0d0191); // eor x17,x12,x13
+    branch('found_lo', 0xb4000011); // cbz x17,found_lo
+    put(0x8b0d018e); // add x14,x12,x13
+    put(0xd341fdce); // lsr x14,x14,#1
+    put(0x8b0e1170); // add x16,x11,x14,lsl#4
+    put(0xb940060f); // ldr w15,[x16,#4] (entry.sourceLength)
+    put(0xcb0001f1 | (length << 16)); // sub x17,x15,length
+    branch('go_right', 0xb7f80011, 14); // tbnz x17,#63,go_right
+    put(0xaa0e03ed); // mov x13,x14
+    branch('bsearch', 0x14000000, 26);
+    label('go_right');
+    put(0x910005cc); // add x12,x14,#1
+    branch('bsearch', 0x14000000, 26);
+    label('found_lo');
+    put(0x8b0c116b); // add x11,x11,x12,lsl#4
+    put(0xcb0c014c); // sub x12,x10,x12
     label('row');
     branch('done', 0xb400000c); // cbz x12,done
     put(0x2940396d); // ldp w13,w14,[x11] (English RVA, length)
     put(0xca0001ce | (length << 16)); // eor x14,x14,length
-    branch('next', 0xb500000e); // cbnz x14,next
+    branch('done', 0xb500000e); // cbnz x14,done (sorted by length)
     put(0x8b0d012d); // add x13,x9,x13
     put(0xaa0003ee | (pointer << 16)); // mov x14,source
-    put(0xaa0003ef | (length << 16)); // mov x15,length
+    put(0xd343fc0f | (length << 5)); // lsr x15,length,#3
+    branch('tail_setup', 0xb400000f); // cbz x15,tail_setup
+    label('words');
+    put(0xf84085b0); // ldr x16,[x13],#8
+    put(0xf84085d1); // ldr x17,[x14],#8
+    put(0xca110210); // eor x16,x16,x17
+    branch('next', 0xb5000010); // cbnz x16,next
+    put(0xd10005ef); // sub x15,x15,#1
+    branch('words', 0xb500000f); // cbnz x15,words
+    label('tail_setup');
+    put(0x9240080f | (length << 5)); // and x15,length,#7
     branch('matched', 0xb400000f); // cbz x15,matched
     label('bytes');
     put(0x384015b0); // ldrb w16,[x13],#1

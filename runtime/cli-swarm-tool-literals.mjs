@@ -1,4 +1,4 @@
-import { relocateStatusLiteralGroup } from './cli-panel-status-profiles.mjs';
+import { relocateStatusLiteralGroup, relocateStatusLiteralLayouts } from './cli-panel-status-profiles.mjs';
 
 const swarm = 'google3/third_party/jetski/cortex/core/native_swarm/nativeswarm.';
 const ns = 'cli-swarm-tool:';
@@ -50,17 +50,17 @@ function summary(name, verb, label) {
 const channelActions = {
   // The selected caption is loaded into X0/X1 just before swarmRenderInfo.
   // The adjacent past-tense JSON results are never included in this profile.
-  name:swarm + manage('channelAction'), optional:true, resolve:relocateStatusLiteralGroup,
-  verifiedCalls:[[0x188, renderInfo]],
+  name:swarm + manage('channelAction'), optional:true, resolve:relocateStatusLiteralLayouts,
   literals:[
     [0,-4,1,0,'Created',undefined,ns], [0x48,0x44,1,0,'Archived',undefined,ns],
     [0x88,0x84,1,0,'Subscribed to',undefined,ns], [0x98,0x94,1,0,'Unsubscribed from',undefined,ns],
   ],
+  layouts:[0x188, 0x180].map(offset => ({verifiedCalls:[[offset, renderInfo]]})),
 };
 const switchedModels = {
   name:swarm + manage('setModel'), optional:true, resolve:relocateStatusLiteralGroup,
-  verifiedCalls:[[0x20, renderInfo], [0x268, renderInfo]],
-  literals:[[0,8,0,1,'Switched',undefined,ns], [0x248,0x250,0,1,'Switched',undefined,ns]],
+  occurrences:2, verifiedCalls:[[0x20, renderInfo]],
+  literals:[[0,8,0,1,'Switched',undefined,ns]],
 };
 
 export const cliSwarmToolLiteralProfiles = [

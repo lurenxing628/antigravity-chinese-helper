@@ -9,25 +9,47 @@ const model = 'google3/third_party/jetski/cli/model/model.(*ToolConfirmationMode
 // label into its closure at +0x30/+0x38, but the sender never reads those two
 // fields. It sends the enum and rule, and handles any typed amendment separately.
 const readers = [
-  ['canAmend', {384:[[0x48, 0xf8617801]]}],
+  ['canAmend', {384:[[0x48, 0xf8617801]], 400:[[0x54, 0xf8617801]]}],
   ['escDisabledHint', {240:[[0x38, 0xf8637803], [0x60, 0xf8647804]]}],
   ['autoModeSelected', {112:[[0x38, 0xf8617801]]}],
   ['Update', {
+    336:[[0x9c, 0x9400002d]],
+    368:[[0xa4, 0x94000033]],
     3776:[[0x1f0, 0xf100003f], [0x1f8, 0x9a810084]],
     3984:[[0x1f4, 0xf100003f], [0x1fc, 0x9a810084]],
+    4160:[[0x1f4, 0xf100003f], [0x1fc, 0x9a810084]],
   }],
-  ['updateExpandedDiff', {1920:[[0x348, 0xeb02003f]], 1968:[[0x350, 0xeb02003f]]}],
+  ['update', {
+    4880:[[0x2f4, 0xf100003f], [0x2fc, 0x9a810084]],
+    5024:[[0x2a0, 0xf100003f], [0x2a8, 0x9a810084]],
+  }, true],
+  ['updateExpandedDiff', {1872:[[0x330, 0xeb02003f]], 1920:[[0x348, 0xeb02003f]], 1936:[[0x33c, 0xeb02003f]], 1968:[[0x350, 0xeb02003f]]}],
   ['handleConfirm', {
     1248:[[0x168, 0xa9409484], [0x174, 0xf8637803], [0x450, 0xa9028c01], [0x458, 0xa9039001]],
     1344:[[0x194, 0xa9409484], [0x1a0, 0xf8637803], [0x4a4, 0xa9028c01], [0x4ac, 0xa9039001]],
+    1488:[[0x194, 0xa9409484], [0x1a0, 0xf8637803], [0x4cc, 0xa9009401], [0x4d4, 0xa9018402]],
+    2976:[[0x1a0, 0xa9408c42], [0x1b4, 0xf8617801], [0xa5c, 0xa9009401], [0xa68, 0xa9018402]],
+    3040:[[0x1ac, 0xa9408c42], [0x1c0, 0xf8617801], [0xa98, 0xa9009401], [0xaa4, 0xa9018402]],
   }],
-  ['handleConfirm.func1', {432:[[0x1c, 0xa9451b45], [0x28, 0xa940a347], [0x2c, 0xa9418b41],
-    [0x30, 0xa9442740], [0x38, 0xf940174a], [0x40, 0xf940334b], [0x128, 0xa90b83e2], [0x134, 0x9102a3e1]]}],
+  ['handleConfirm.func2', {
+    480:[[0x20, 0xa9428f42], [0x24, 0xa9439744], [0x28, 0xa9449f46], [0x2c, 0xa945a748],
+      [0x34, 0xa946ab49], [0x40, 0xa947ab49], [0x4c, 0xa9408740], [0x58, 0xf9404749]],
+  }, true],
+  ['handleConfirm.func1', {
+    240:[],
+    432:[[0x1c, 0xa9451b45], [0x28, 0xa940a347], [0x2c, 0xa9418b41],
+      [0x30, 0xa9442740], [0x38, 0xf940174a], [0x40, 0xf940334b], [0x128, 0xa90b83e2], [0x134, 0x9102a3e1]],
+    448:[[0x1c, 0xa9428f42], [0x20, 0xa9439744], [0x24, 0xa9449f46], [0x28, 0xa945a748],
+      [0x30, 0xa946ab49], [0x3c, 0xa947ab49], [0x48, 0xa9408740], [0x54, 0xf9404749]],
+    464:[[0x1c, 0xa9428f42], [0x20, 0xa9439744], [0x24, 0xa9449f46], [0x28, 0xa945a748],
+      [0x30, 0xa946ab49], [0x3c, 0xa947ab49], [0x48, 0xa9408740], [0x54, 0xf9404749]],
+  }],
 ];
 
 function verifyReaders(buffer, metadata) {
-  for (const [method, layouts] of readers) {
+  for (const [method, layouts, optional] of readers) {
     const name = model + method, fn = metadata.functions.get(name);
+    if (optional && !fn) continue;
     const instructions = layouts[fn?.size];
     if (!instructions || metadata.ambiguousFunctions?.has(name) ||
         instructions.some(([offset, word]) => buffer.readUInt32LE(fn.fileOffset + offset) !== word)) {
@@ -48,8 +70,22 @@ function confirmationProfile(buffer, metadata, profile, dictionary) {
     const blocks = choiceBlocks.map(block => relocateStatusLiteralLayouts(buffer, metadata, {
       name:profile.name, ...block, layouts:block.layouts ?? [{}],
     }));
+    for (const block of optionalChoiceBlocks) {
+      try {
+        blocks.push(relocateStatusLiteralLayouts(buffer, metadata, {
+          name:profile.name, ...block, layouts:block.layouts ?? [{}],
+        }));
+      } catch (error) {
+        if (!(error instanceof CliCompatibilityError)) throw error;
+      }
+    }
     return {...profile, size:blocks[0].size, guards:blocks.flatMap(block => block.guards),
       literals:blocks.flatMap(block => block.literals)};
+  }
+  if (profile.name === model + 'standardChoices') {
+    return relocateStatusLiteralLayouts(buffer, metadata, {
+      ...profile, layouts:[{literals:[[0, -4, 2, 0, 'remote settings']]}],
+    });
   }
   return profile;
 }
@@ -98,30 +134,65 @@ const choiceBlocks = [
     ],
   }))},
 ];
+const optionalChoiceBlocks = [
+  {literals:[[0, -4, 1, 0, 'Yes, allow for this task']]},
+  {occurrences:2, literals:[[0, -4, 1, 0, 'Yes, allow once']]},
+  {literals:[[0, -32, 5, 5, 'Yes, allow for this conversation']]},
+  {literals:[[0, -32, 4, 4, 'No, deny']]},
+  {literals:[[0, 8, 3, 4, 'Allow'], [20, 32, 4, 3, 'Deny']]},
+  {literals:[[0, 12, 4, 3, 'Dismiss']]},
+  {literals:[[0, 12, 4, 3, "I'll enter it"]]},
+  {literals:[[0, 12, 4, 3, 'No, decline']]},
+];
+
+const modelPkg = 'google3/third_party/jetski/cli/model/model.';
+function optionalProfile(name, literals, verifiedCalls = [], occurrences) {
+  return {
+    name, optional:true, literals, verifiedCalls, ...(occurrences ? {occurrences} : {}),
+    resolve(buffer, metadata, profile) {
+      try { return relocateStatusLiteralLayouts(buffer, metadata, {...profile, layouts:[{}]}); }
+      catch (error) {
+        if (error instanceof CliCompatibilityError) return {...profile, literals:[], verifiedCalls:[], guards:[]};
+        throw error;
+      }
+    },
+  };
+}
+
 export const cliConfirmationLiteralProfiles = [
   {name:model + 'choices', optional:true, resolve:confirmationProfile},
   {name:model + 'withAutoModeChoice', optional:true, size:224, resolve:confirmationProfile,
     literals:[[0x8c,0x84,9,9,'Yes, and use Auto mode until you exit (auto-approve edits and safe commands)']]},
-  {name:model + 'standardChoices', optional:true, size:976, resolve:confirmationProfile,
-    literals:[[0x8c,0x88,2,0,'remote settings']]},
+  {name:model + 'standardChoices', optional:true, resolve:confirmationProfile},
+  optionalProfile(model + 'handleConfirmDone', [[0, -4, 2, 1, 'Take a moment to review, then try again.']]),
+  optionalProfile(model + 'handleConfirmDone', [[0, -4, 2, 1, "This action can't be allowed."]]),
+  optionalProfile(model + 'handleConfirmDone', [[0, -4, 2, 1, 'Already answered — nothing was performed.']], [], 2),
+  optionalProfile(modelPkg + 'formatComputerConfirmationCard', [[0, 8, 1, 2, 'Agent note: ']], [[20, 'runtime.concatstring2']]),
+  optionalProfile(modelPkg + 'formatComputerPermissionCardBody',
+    [[0, 8, 0, 1, 'Open Antigravity to review and allow this action.']],
+    [[20, 'google3/third_party/jetski/cli/render/render.WrapLine']]),
 ];
 
 const accessOptions = ['Yes, allow access', 'No, deny access', "Yes, and always allow access to '%s' in this conversation",
   "Yes, and always allow access to '%s' (Persist to %s)", "No, and always deny access to '%s' in this conversation",
   "No, and always deny access to '%s' (Persist to %s)"];
 const confirmationTexts = [
-  [0x104, ['Allow access to this file?', ...accessOptions]],
-  [0x23c, ['Allow access to this URL?', ...accessOptions]],
-  [0x334, ['Allow calling this tool?', 'Yes, allow tool call', 'No, deny tool call',
+  ['Allow access to this file?', ...accessOptions],
+  ['Allow access to this URL?', ...accessOptions],
+  ['Allow calling this tool?', 'Yes, allow tool call', 'No, deny tool call',
     "Yes, and always allow tool '%s' in this conversation", "Yes, and always allow tool '%s' (Persist to %s)",
-    "No, and always deny tool '%s' in this conversation", "No, and always deny tool '%s' (Persist to %s)"]],
-  [0x434, ['Grant requested permission?', 'Yes, grant permission', 'No, deny permission',
+    "No, and always deny tool '%s' in this conversation", "No, and always deny tool '%s' (Persist to %s)"],
+  ['Grant requested permission?', 'Yes, grant permission', 'No, deny permission',
     "Yes, and always grant permission for '%s' in this conversation", "Yes, and always grant permission for '%s' (Persist to %s)",
-    "No, and always deny permission for '%s' in this conversation", "No, and always deny permission for '%s' (Persist to %s)"]],
-  [0x4d8, ['Do you want to proceed?', 'Yes, proceed', 'No, cancel',
+    "No, and always deny permission for '%s' in this conversation", "No, and always deny permission for '%s' (Persist to %s)"],
+  ['Do you want to proceed?', 'Yes, proceed', 'No, cancel',
     "Yes, and always allow '%s' in this conversation", "Yes, and always allow '%s' (Persist to %s)",
-    "No, and always deny '%s' in this conversation", "No, and always deny '%s' (Persist to %s)"]],
+    "No, and always deny '%s' in this conversation", "No, and always deny '%s' (Persist to %s)"],
 ];
+const confirmationStarts = {
+  1328:[0x104, 0x23c, 0x334, 0x434, 0x4d8],
+  1344:[0x104, 0x240, 0x33c, 0x440, 0x4e4],
+};
 
 // copyFor returns seven strings in X0..X13. Lengths come from seven static
 // headers, and pointers are materialized separately just before RET. Replace
@@ -132,9 +203,11 @@ export function collectCliConfirmationCopy(buffer, metadata, collectGroup, add) 
   collectGroup(name, () => {
     verifyReaders(buffer, metadata);
     const mismatch = () => { throw new CliCompatibilityError('CLI 工具确认提示的布局已变化'); };
-    if (metadata.ambiguousFunctions?.has(name) || fn.size !== 1328) mismatch();
+    const starts = confirmationStarts[fn.size];
+    if (metadata.ambiguousFunctions?.has(name) || !starts) mismatch();
     const word = at => buffer.readUInt32LE(fn.fileOffset + at);
-    for (const [start, captions] of confirmationTexts) {
+    for (const [blockIndex, captions] of confirmationTexts.entries()) {
+      const start = starts[blockIndex];
       if (word(start + 64) !== 0xd65f03c0) mismatch();
       for (const [index, original] of captions.entries()) {
         const at = start + index * 8, lengthAt = at - 0x60, pr = index * 2, lr = pr + 1;

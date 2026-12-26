@@ -71,6 +71,41 @@ test('only exclusively owned, executable embedded changelog pages are available 
   assert.equal(inspectCliChangelogStorage(buffer,metadata),null);
 });
 
+test('inspectCliChangelogStorage detects unrolled pointer lanes and reuses shared rodata index when imageBase is set', () => {
+  const imageBase = 0x100000000, buffer = Buffer.alloc(0x20000);
+  const makeSection = (name, fileOffset, size) => ({name, fileOffset, size, address:imageBase + fileOffset});
+  const code = makeSection('__text', 0x1000, 0x10000);
+  const rodata = makeSection('__rodata', 0x12000, 0x6000);
+  const globals = makeSection('__data', 0x19000, 0x1000);
+  const textSegment = {name:'__TEXT', fileOffset:0, fileSize:0x18000, protection:5, maximumProtection:5, sections:[code,rodata]};
+  const dataSegment = {name:'__DATA', fileOffset:0x18000, fileSize:0x8000, sections:[globals]};
+  const makeMeta = () => ({imageBase, segments:[textSegment, dataSegment]});
+  const offset = rodata.fileOffset + 32, address = imageBase + offset;
+  const original = '# Antigravity CLI Changelog\n' + 'b'.repeat(16000);
+  buffer.write(original, offset);
+  buffer.writeBigUInt64LE(BigInt(address), globals.fileOffset);
+  buffer.writeBigUInt64LE(BigInt(original.length), globals.fileOffset + 8);
+
+  const storage = inspectCliChangelogStorage(buffer, makeMeta());
+  assert.ok(storage);
+  assert.equal(storage.original, original);
+
+  // Check every lane of the 4x-unrolled pointer scan (offsets +16, +24, +32, +40).
+  for (const laneOffset of [16, 24, 32, 40]) {
+    buffer.writeBigUInt64LE(BigInt(address + 100), globals.fileOffset + laneOffset);
+    assert.equal(inspectCliChangelogStorage(buffer, makeMeta()), null, `lane +${laneOffset} pointer must block reuse`);
+    buffer.writeBigUInt64LE(0n, globals.fileOffset + laneOffset);
+  }
+
+  // ADR into the changelog body must also block reuse via the shared rodata index.
+  const adrDelta = (offset + 64) - code.fileOffset;
+  const adrWord = (0x10000000 | ((adrDelta & 3) << 29) | (((adrDelta >>> 2) & 0x7ffff) << 5)) >>> 0;
+  buffer.writeUInt32LE(adrWord, code.fileOffset);
+  assert.equal(inspectCliChangelogStorage(buffer, makeMeta()), null);
+  buffer.writeUInt32LE(0, code.fileOffset);
+  assert.ok(inspectCliChangelogStorage(buffer, makeMeta()));
+});
+
 test('interactive changelog accepts both its embedded history and newer official release sections', () => {
   const intro = '# Antigravity CLI Changelog\n\n<!-- preserve this comment -->\n\n';
   const history = '## 1.5.19\n\n- An untranslated release note.\n';

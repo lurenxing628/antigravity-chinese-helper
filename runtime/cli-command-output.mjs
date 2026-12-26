@@ -66,33 +66,55 @@ export function cliOutputCommand(args, valueFlags = new Set()) {
     return {command:'plugin', action};
   }
   if (command === 'remote-control' && action === 'serve') return null;
-  return ['acp', 'mic-serve', 'conversations', 'mcp', 'remote-control', 'models', 'agents', 'changelog', 'update', 'install']
+  return ['acp', 'mic-serve', 'conversations', 'login', 'logout', 'mcp', 'remote-control', 'server', 'models', 'agents', 'changelog', 'update', 'install']
     .includes(command) ? {command, action} : null;
 }
 
-function messageLookup(dictionary, group) {
-  const prefix = 'cli-command:' + group + ':';
-  const exact = new Map(), templates = [];
-  for (const [key, text] of Object.entries(dictionary.strings ?? dictionary)) {
-    if (!key.startsWith(prefix) || typeof text !== 'string') continue;
-    const source = key.slice(prefix.length);
-    const pieces = source.split(/\{\d+\}/);
-    if (pieces.length === 1) exact.set(source, text);
-    else {
-      const pattern = pieces.map(part => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('(.*?)');
-      templates.push({ specificity:pieces.join('').length, pattern:new RegExp('^' + pattern + '$', 'u'), text });
+const templateSlotPattern = /\{\d+\}/;
+
+function createGroupLookups(dictionary, groups) {
+  const strings = dictionary?.strings ?? dictionary;
+  const buckets = new Map(groups.map(group => [group, { exact: new Map(), templates: [], sorted: false }]));
+  if (strings && typeof strings === 'object') {
+    for (const [key, text] of Object.entries(strings)) {
+      if (!key.startsWith('cli-command:') || typeof text !== 'string') continue;
+      const sep = key.indexOf(':', 12);
+      if (sep < 0) continue;
+      const bucket = buckets.get(key.slice(12, sep));
+      if (!bucket) continue;
+      const source = key.slice(sep + 1);
+      if (source.includes('{') && templateSlotPattern.test(source)) {
+        const pieces = source.split(/\{\d+\}/);
+        bucket.templates.push({ specificity: pieces.join('').length, pieces, pattern: null, text });
+      } else {
+        bucket.exact.set(source, text);
+      }
     }
   }
-  // Try more specific formats before a nested value can absorb their suffix.
-  templates.sort((a, b) => b.specificity - a.specificity);
-  return source => {
-    if (exact.has(source)) return exact.get(source);
-    for (const { pattern, text } of templates) {
-      const match = pattern.exec(source);
-      if (match) return text.replace(/\{(\d+)\}/g, (slot, index) => match[index] ?? slot);
-    }
-    return source;
-  };
+  const result = {};
+  for (const [group, bucket] of buckets) {
+    result[group] = source => {
+      const hit = bucket.exact.get(source);
+      if (hit !== undefined) return hit;
+      const { templates } = bucket;
+      if (!templates.length) return source;
+      if (!bucket.sorted) {
+        // Try more specific formats before a nested value can absorb their suffix.
+        templates.sort((a, b) => b.specificity - a.specificity);
+        bucket.sorted = true;
+      }
+      for (const item of templates) {
+        if (!item.pattern) {
+          const pattern = item.pieces.map(part => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('(.*?)');
+          item.pattern = new RegExp('^' + pattern + '$', 'u');
+        }
+        const match = item.pattern.exec(source);
+        if (match) return item.text.replace(/\{(\d+)\}/g, (slot, index) => match[index] ?? slot);
+      }
+      return source;
+    };
+  }
+  return result;
 }
 
 function translateMcpTable(header, line) {
@@ -113,10 +135,20 @@ function conversationColumn(value, width) {
 
 const componentNames = {skill:'技能', agent:'智能体', rule:'规则', hook:'钩子', 'MCP server':'MCP 服务器', mcpServer:'MCP 服务器', sidecar:'Sidecar'};
 
-export function commandLineTranslator(command, action, dictionary) {
-  const lookup = messageLookup(dictionary, command), common = messageLookup(dictionary, 'common');
-  const strings = dictionary.strings ?? dictionary;
-  const finding = command === 'plugin' && action === 'validate' ? messageLookup(dictionary, 'plugin-finding') : null;
+function translateRemoteControlDevice(label, lookup) {
+  const connected = /^(.+), connected (\d{4}-\d{2}-\d{2} \d{2}:\d{2})$/.exec(label);
+  const rawName = connected ? connected[1] : label;
+  const name = rawName === 'Remote device' ? lookup('Remote device') : rawName;
+  return connected ? lookup(`${name}, connected ${connected[2]}`) : name;
+}
+
+export function commandLineTranslator(command, action, dictionary = {}) {
+  const groups = [command, 'common'];
+  if (command === 'plugin' && action === 'validate') groups.push('plugin-finding');
+  const lookups = createGroupLookups(dictionary, groups);
+  const lookup = lookups[command], common = lookups.common;
+  const strings = dictionary?.strings ?? dictionary ?? {};
+  const finding = command === 'plugin' && action === 'validate' ? lookups['plugin-finding'] : null;
   let table;
   return (line, stderr) => {
     if (!stderr && command === 'changelog') return localizeCliReleaseNoteLine(line, {markdown:action === 'markdown'});
@@ -124,14 +156,20 @@ export function commandLineTranslator(command, action, dictionary) {
       const reason = line.slice(7);
       const translated = common(lookup(reason));
       return translated === reason
-        ? localizeCliDiagnostic(line, dictionary) ?? '错误：' + reason
+        ? (dictionary ? localizeCliDiagnostic(line, dictionary) : null) ?? '错误：' + reason
         : '错误：' + translated;
     }
     if (!stderr && command === 'usage') {
       const columns = line.split('\t');
-      if (columns.length !== 4) return line;
-      const [group, period, remaining, reset] = columns;
-      return [strings['cli-usage:' + group] ?? group, strings['cli-usage:' + period] ?? period, remaining, reset].join('\t');
+      if (columns.length === 4) {
+        const [group, period, remaining, reset] = columns;
+        return [strings['cli-usage:' + group] ?? group, strings['cli-usage:' + period] ?? period,
+          strings['cli-usage:' + remaining] ?? remaining, reset].join('\t');
+      }
+      if (columns.length > 1) {
+        return columns.map(cell => strings['cli-usage:' + cell] ?? cell).join('\t');
+      }
+      return strings['cli-usage:' + line] ?? lookup(line);
     }
     if (!stderr && command === 'mcp' && action === 'list') {
       if (/^NAME +TYPE +STATUS +COMMAND\/URL$/.test(line)) {
@@ -176,11 +214,36 @@ export function commandLineTranslator(command, action, dictionary) {
         return lookup('    Components: ' + counts.join('、'));
       }
       const row = /^(- .+) \((enabled|disabled)(, .*)?\)$/.exec(line);
-      if (row) return row[1] + '（' + (row[2] === 'enabled' ? '已启用' : '已停用') + (row[3] ?? '') + '）';
+      if (row) return row[1] + '（' + (row[2] === 'enabled' ? '已启用' : '已停用') + (row[3] ? row[3].replaceAll(', ', '，') : '') + '）';
     }
     if (!stderr && command === 'plugin' && ['install', 'import'].includes(action)) {
       const component = /^( +✔ )(skills|agents|rules|hooks|MCP servers|mcpServers|sidecars) +: (\d+) installed(.*)$/.exec(line);
       if (component) return component[1] + componentNames[component[2].slice(0,-1)] + '：已安装 ' + component[3] + component[4];
+    }
+    if (!stderr && command === 'server') {
+      if (line.startsWith('Detail: ')) return lookup('Detail: ' + lookup(line.slice(8)));
+      const update = /^(Update: (?:client older|available|INCOMPATIBLE|notice) \()(.+?)(; run .+\)|\))$/.exec(line);
+      if (update) return lookup(update[1] + lookup(update[2]) + update[3]);
+      const warn = /^\[WARN\] (.+?)(\.?)$/.exec(line);
+      if (warn) {
+        const inner = lookup(warn[1]);
+        if (inner !== warn[1]) return lookup(`[WARN] ${inner}${warn[2]}`);
+      }
+    }
+    if (command === 'remote-control') {
+      if (!stderr) {
+        const device = /^(  \d+\. )(.+)$/.exec(line);
+        if (device) return device[1] + translateRemoteControlDevice(device[2], lookup);
+        const unpairPrompt = /^Unpair (.+)\?$/.exec(line);
+        if (unpairPrompt) return lookup(`Unpair ${translateRemoteControlDevice(unpairPrompt[1], lookup)}?`);
+        const unpaired = /^Unpaired (.+)\.$/.exec(line);
+        if (unpaired) return lookup(`Unpaired ${translateRemoteControlDevice(unpaired[1], lookup)}.`);
+      }
+      if (line.startsWith('Warning: ')) {
+        const detail = line.slice(9);
+        const inner = lookup(detail);
+        if (inner !== detail) return lookup(`Warning: ${inner}`);
+      }
     }
     return common(lookup(line));
   };
@@ -192,30 +255,33 @@ async function forwardOutput(input, output, translate, stderr, dictionary, showC
     let pending = '', help = '';
     for await (const chunk of source) {
       pending += chunk;
-      let end;
-      while ((end = pending.indexOf('\n')) !== -1) {
-        const line = pending.slice(0, end);
-        pending = pending.slice(end + 1);
+      let start = 0, end;
+      while ((end = pending.indexOf('\n', start)) !== -1) {
+        const line = pending.slice(start, end);
+        start = end + 1;
         if (stderr && (help || /^Usage(?: of |: )/.test(line))) help += line + '\n';
         else yield translate(line, stderr) + '\n';
       }
+      if (start > 0) pending = start < pending.length ? pending.slice(start) : '';
       // agy writes its confirmation without a newline, then waits on stdin.
       if (showConfirmation && pending.endsWith(' [y/N]: ')) {
         yield translate(pending, stderr);
         pending = '';
       }
     }
-    if (help) yield localizeCliNativeHelp(help + pending, dictionary, translate);
+    if (help) yield localizeCliNativeHelp(help + pending, dictionary ?? {}, translate);
     else if (pending) yield translate(pending, stderr);
   }, output, {end:false});
 }
 
-export async function runCliOutputCommand(binaryPath, args, {command, action, machineOutput}, dictionary) {
+export async function runCliOutputCommand(binaryPath, args, {command, action, machineOutput}, dictionary, { env: customEnv } = {}) {
   // Keep ACP JSON-RPC and identifier lists native. The microphone service
   // writes its human-readable status to stderr and streams audio separately.
   const diagnosticsOnly = ['acp', 'mic-serve', 'agents', 'models'].includes(command);
-  const confirms = command === 'conversations' && ['clean', 'compact'].includes(action);
-  const env = ['acp','install','update','remote-control','mic-serve'].includes(command) ? process.env : {...process.env, AGY_CLI_DISABLE_AUTO_UPDATE:'true'};
+  const confirms = (command === 'conversations' && ['clean', 'compact'].includes(action)) ||
+    (command === 'server' && action === 'restart') ||
+    (command === 'remote-control' && action === 'unpair');
+  const env = customEnv ?? (['acp','install','update','remote-control','mic-serve','server'].includes(command) ? process.env : {...process.env, AGY_CLI_DISABLE_AUTO_UPDATE:'true'});
   // Conversation confirmation checks terminal availability on stdin.
   const stdio = machineOutput ? 'inherit' : ['inherit', diagnosticsOnly ? 'inherit' : 'pipe', 'pipe'];
   const child = spawn(binaryPath, args, {env, stdio});

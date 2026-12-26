@@ -3,7 +3,7 @@ import test from 'node:test';
 import { addressInstructions } from '../runtime/cli-localization.mjs';
 import { collectCliDisplayStrings } from '../runtime/cli-display.mjs';
 import { relocateStatusLiteralGroup } from '../runtime/cli-panel-status-profiles.mjs';
-import { collectCliStatusLocalizationPatches } from '../runtime/cli-status-localization.mjs';
+import { collectCliStatusLocalizationPatches, collectCliUsageDisplayStrings } from '../runtime/cli-status-localization.mjs';
 
 test('a partial task-list translation preserves the native length shared by both captions', () => {
   const imageBase = 0x100000000, buffer = Buffer.alloc(0x500);
@@ -107,4 +107,81 @@ test('the tip prefix and body follow the relocated final concatenation', () => {
   assert.deepEqual(display.sites.map(({fileOffset,pointerRegister,lengthRegister}) =>
     [fileOffset,pointerRegister,lengthRegister]), [[prefixOffset - 8,3,4]]);
   assert.ok(display.entries.some(entry => entry.original === body));
+});
+
+test('1.6.4 quota period frame, 1-byte newline description prefix, and shared voice option template resolve cleanly', () => {
+  const imageBase = 0x100000000, buffer = Buffer.alloc(0x1400);
+  const model = 'google3/third_party/jetski/cli/model/model.';
+  const styleRender = 'google3/third_party/golang/charm_land/lipgloss/v/v2/lipgloss.Style.Render';
+  const rqg = model + '(*UsageModel).renderQuotaGroup';
+  const live = model + 'liveSettingFields';
+  const functions = new Map([
+    [rqg, {name:rqg, rva:0x100, fileOffset:0x100, size:0x180}],
+    [live, {name:live, rva:0x300, fileOffset:0x300, size:0x100}],
+    [styleRender, {name:styleRender, rva:0x600, fileOffset:0x600, size:4}],
+    ['runtime.concatstring3', {name:'runtime.concatstring3', rva:0x620, fileOffset:0x620, size:4}],
+    ['runtime.concatstring5', {name:'runtime.concatstring5', rva:0x640, fileOffset:0x640, size:160}],
+    ['runtime.newobject', {name:'runtime.newobject', rva:0x700, fileOffset:0x700, size:4}],
+    ['strings.ToUpper', {name:'strings.ToUpper', rva:0x720, fileOffset:0x720, size:4}],
+  ]);
+  const metadata = {imageBase, functions, segments:[{address:imageBase, fileOffset:0, fileSize:buffer.length}]};
+
+  // String data & shared 88-byte custom option struct.
+  buffer.write('  ', 0x900);
+  buffer.write('\n', 0x910);
+  buffer.write('other', 0x920);
+  buffer.write('other...', 0x930);
+  buffer.writeBigUInt64LE(BigInt(imageBase + 0x920), 0xa00);
+  buffer.writeBigUInt64LE(5n, 0xa08);
+  buffer.writeBigUInt64LE(BigInt(imageBase + 0x930), 0xa10);
+  buffer.writeBigUInt64LE(8n, 0xa18);
+
+  // 1. renderQuotaGroup: 1-byte newline description prefix at 0x100..0x12c.
+  const descWords = [
+    0x94000000 | ((0x600 - 0x100) / 4), // BL Style.Render
+    0xb27f03e2, 0xaa0003e3, 0xaa0103e4,
+    ...addressInstructions(5, imageBase + 0x910, imageBase + 0x110),
+    0xb24003e6, // MOV X6, #1 (1-byte "\n")
+    0x9111a3e0, // ADD X0, SP, #...
+    ...addressInstructions(1, imageBase + 0x900, imageBase + 0x120),
+    0x94000000 | ((0x620 - 0x128) / 4), // BL runtime.concatstring3
+  ];
+  descWords.forEach((word, i) => buffer.writeUInt32LE(word >>> 0, 0x100 + i * 4));
+
+  // 2. renderQuotaGroup: >4KiB split-ADD period label at 0x180..0x1d4 (span 0x54).
+  const periodOff = 0x180;
+  const periodWords = new Array(0x54 / 4).fill(0xd503201f);
+  periodWords[0] = 0x9136e3fb; // ADD X27, SP, #0xdb8
+  periodWords[1] = 0xa9401764; // LDP X4, X5, [X27]
+  periodWords[2] = 0x913ffffb; // ADD X27, SP, #0xfff
+  periodWords[3] = 0x9103a77b; // ADD X27, X27, #0xe9 (total 0x10e8)
+  periodWords[4] = 0xa9001764; // STP X4, X5, [X27]
+  periodWords[0x40 / 4] = 0x914007e0; // ADD X0, SP, #0x1000
+  periodWords[0x44 / 4] = 0x9103a000; // ADD X0, X0, #0xe8 (total 0x10e8)
+  periodWords[0x48 / 4] = 0xb24003e1;
+  periodWords[0x4c / 4] = 0xaa0103e2;
+  periodWords[0x50 / 4] = 0x94000000 | ((0x600 - (periodOff + 0x50)) / 4);
+  periodWords.forEach((word, i) => buffer.writeUInt32LE(word >>> 0, periodOff + i * 4));
+
+  // 3. liveSettingFields: two copies referencing the same shared 88-byte custom option struct.
+  const copyWords = [0xad404470, 0xad004430, 0xad414470, 0xad014430, 0x3dc01070, 0x3d801030, 0xf9402879, 0xf9002839];
+  for (const off of [0x310, 0x360]) {
+    const words = [...addressInstructions(3, imageBase + 0xa00, imageBase + off), ...copyWords];
+    words.forEach((word, i) => buffer.writeUInt32LE(word >>> 0, off + i * 4));
+  }
+
+  const dictionary = {
+    'cli-ui:Models within this group: ': '此分组包含的模型：',
+    'cli-ui:other...': '其他…',
+    'cli-usage:Weekly': '每周',
+  };
+  const status = collectCliStatusLocalizationPatches(buffer, dictionary, metadata);
+  assert.ok(!status.unsupported.includes('语音选项标签'));
+  assert.ok(!status.unsupported.includes('额度模型列表前缀'));
+  assert.ok(status.patches.some(p => p.kind === 'quota-description-prefix' && p.translated === '此分组包含的模型：'));
+  assert.ok(status.patches.some(p => p.functionName === live && p.original === 'other...' && p.translated === '其他…'));
+
+  const usage = collectCliUsageDisplayStrings(buffer, dictionary, metadata);
+  assert.ok(!usage.unsupported.includes('额度周期标签'));
+  assert.ok(usage.sites.some(s => s.fileOffset === periodOff + 4 && s.pointerRegister === 4 && s.lengthRegister === 5));
 });

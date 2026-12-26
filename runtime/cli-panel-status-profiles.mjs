@@ -7,25 +7,66 @@ const authMenu = model + 'AuthModel.renderSelectionMenu';
 const authOptions = model + 'AuthModel.getOptions';
 const panelFunctions = new Set([
   model + 'ContextModel.header', model + 'ContextModel.footer',
-  model + 'ContextModel.scrollableBody', model + 'UsageModel.header', model + 'UsageModel.scrollableContent',
+  model + 'ContextModel.scrollableBody', model + 'UsageModel.header', model + '(*UsageModel).header',
+  model + 'UsageModel.scrollableContent', model + '(*UsageModel).scrollableContent',
   'google3/third_party/jetski/cli/render/render.stepContent',
 ]);
 
-const fieldLines = model + 'SettingsModel.renderFieldLines';
+const fieldLinesLegacy = model + 'SettingsModel.renderFieldLines';
+const fieldLinesWithLimit = model + 'SettingsModel.renderFieldLinesWithLimit';
 const settingsHeader = model + 'SettingsModel.RenderHeader';
 const joinHorizontal = 'google3/third_party/golang/charm_land/lipgloss/v/v2/lipgloss.JoinHorizontal';
+const styleRender = 'google3/third_party/golang/charm_land/lipgloss/v/v2/lipgloss.Style.Render';
+
+function resolveFieldLinesProfile(buffer, metadata, profile) {
+  const name = metadata.functions?.has(fieldLinesWithLimit) ? fieldLinesWithLimit : fieldLinesLegacy;
+  return relocateStatusLiteralGroup(buffer, metadata, {...profile, name});
+}
 
 export const settingsStatusProfiles = [
-  {name:fieldLines, formats:['    Type value, %s to save, %s to cancel']},
+  {name:fieldLinesLegacy,
+    resolve(buffer, metadata, profile) {
+      const name = metadata.functions?.has(fieldLinesWithLimit) ? fieldLinesWithLimit : fieldLinesLegacy;
+      if (name === fieldLinesWithLimit) {
+        return relocateStatusLiteralGroup(buffer, metadata, {name, literals:[[0,-4,6,5,'    Type value, %s to save, %s to cancel']]});
+      }
+      return {name, formats:['    Type value, %s to save, %s to cancel']};
+    }},
   ...[
-    {name:fieldLines, literals:[[0,8,3,4,' (disabled)']], verifiedCalls:[[20,'runtime.concatstring2']]},
-    {name:fieldLines, literals:[[0,8,3,4,' (disabled by admin)']], verifiedCalls:[[12,'runtime.concatstring2']]},
-    {name:fieldLines, literals:[[0,-4,2,1,' (current)']], occurrences:2},
-    {name:fieldLines, literals:[[0,-16,1,2,' (current)']], verifiedCalls:[[8,'runtime.concatstring2']]},
-    {name:settingsHeader, literals:[[0,-32,1,2,'  Search: ']], occurrences:2, verifiedCalls:[[8,'runtime.concatstring3']]},
-    ...[settingsHeader, model + 'SelectorModel.renderSearchBar'].map(name =>
-      ({name, literals:[[0,8,3,4,'  Search: ']], verifiedCalls:[[56,joinHorizontal]]})),
-  ].map(profile => ({...profile, resolve:relocateStatusLiteralGroup})),
+    {name:fieldLinesLegacy, resolve:resolveFieldLinesProfile, literals:[[0,8,3,4,' (disabled)']], verifiedCalls:[[20,'runtime.concatstring2']]},
+    {name:fieldLinesLegacy, resolve:(buffer, metadata, profile) => {
+      const name = metadata.functions?.has(fieldLinesWithLimit) ? fieldLinesWithLimit : fieldLinesLegacy;
+      try {
+        return relocateStatusLiteralLayouts(buffer, metadata, {name, layouts:[
+          {literals:[[0,8,3,4,' (disabled by admin)']], verifiedCalls:[[12,'runtime.concatstring2']]},
+          {literals:[[0,8,3,4,' (disabled by admin)']], verifiedCalls:[[20,'runtime.concatstring2']]},
+        ]});
+      } catch (error) {
+        // 1.6.0 replaced the inline " (disabled by admin)" suffix with a per-field callback.
+        if (error instanceof CliCompatibilityError && name === fieldLinesWithLimit) {
+          return {...profile, name, literals:[], verifiedCalls:[]};
+        }
+        throw error;
+      }
+    }},
+    {name:fieldLinesLegacy, resolve:resolveFieldLinesProfile, literals:[[0,-4,2,1,' (current)']], occurrences:2},
+    {name:fieldLinesLegacy, resolve:resolveFieldLinesProfile, literals:[[0,-16,1,2,' (current)']], verifiedCalls:[[8,'runtime.concatstring2']]},
+    {name:settingsHeader, resolve:relocateStatusLiteralLayouts, layouts:[
+      {literals:[[0,-32,1,2,'  Search: ']], occurrences:2, verifiedCalls:[[8,'runtime.concatstring3']]},
+      {literals:[[0,8,3,4,'  Search: ']], verifiedCalls:[[88,styleRender]]},
+    ]},
+    {name:settingsHeader, resolve:(buffer, metadata, profile) => {
+      try { return relocateStatusLiteralGroup(buffer, metadata, profile); }
+      catch (error) {
+        if (!(error instanceof CliCompatibilityError)) throw error;
+        // 1.5.26 renders the search label once via Style.Render above.
+        relocateStatusLiteralGroup(buffer, metadata, {name:settingsHeader,
+          literals:[[0,8,3,4,'  Search: ']], verifiedCalls:[[88,styleRender]]});
+        return {...profile, literals:[], verifiedCalls:[]};
+      }
+    }, literals:[[0,8,3,4,'  Search: ']], verifiedCalls:[[56,joinHorizontal]]},
+    {name:model + 'SelectorModel.renderSearchBar', literals:[[0,8,3,4,'  Search: ']], verifiedCalls:[[56,joinHorizontal]]},
+  ].map(profile => ({...profile, resolve:profile.resolve ?? relocateStatusLiteralGroup})),
 ];
 
 // Offsets describe the relationship between the two halves of a Go string;
@@ -43,12 +84,8 @@ export const authInstructionProfiles = [
     [authView, 3, ' Signing in...'],
     [authView, 3, 'Got an error:'],
     [authView, 9, 'Press any key to go back.'],
-    [authView, 4, 'Open the URL below in your browser:'],
-    [authView, 3, 'After authenticating, copy the code displayed in the browser and paste it below:\n\n'],
     [authView, 3, "If you aren't automatically redirected, paste the authorization code below:\n\n"],
     [authView, 0, 'unknown error', -4],
-    [authView, 1, 'Your browser should open automatically. If not:\n\n', -28],
-    [authMenu, 4, 'Select login method:\n', -4, 3],
     [authMenu, 3, 'ADC authentication failed. Please verify your Application Default Credentials:\n\n'],
     [authMenu, 3, '  1. Run: gcloud auth application-default login\n'],
     [authMenu, 3, '  2. Or check GOOGLE_APPLICATION_CREDENTIALS env var.\n'],
@@ -64,6 +101,21 @@ export const authInstructionProfiles = [
   ].map(([name, pointer, text, lengthOffset = 8, length = pointer + 1]) => ({
     name, resolve:relocateStatusLiteralGroup, literals:[[0, lengthOffset, pointer, length, text]],
   })),
+  {name:authView, resolve:relocateStatusLiteralLayouts, layouts:[
+    {literals:[[0, 8, 4, 5, 'Open the URL below in your browser:']]},
+    {literals:[[0, 8, 1, 2, 'Open the URL below in your browser:\n']]},
+  ]},
+  {name:authView, resolve:relocateStatusLiteralLayouts, layouts:[3, 7].map(pointer => ({
+    literals:[[0, 8, pointer, pointer + 1, 'After authenticating, copy the code displayed in the browser and paste it below:\n\n']],
+  }))},
+  {name:authView, resolve:relocateStatusLiteralLayouts, layouts:[
+    {literals:[[0, -28, 1, 2, 'Your browser should open automatically. If not:\n\n']]},
+    {literals:[[0, 8, 0, 1, 'Your browser should open automatically. If not:']]},
+  ]},
+  {name:authMenu, resolve:relocateStatusLiteralLayouts, layouts:[
+    {literals:[[0, -4, 4, 3, 'Select login method:\n']]},
+    {literals:[[0, 8, 3, 4, 'Select login method:\n']]},
+  ]},
   {name:authMenu, resolve:relocateStatusLiteralLayouts, layouts:[
     {literals:[[0,8,2,3,'No authentication methods available.']]},
     {literals:[[0,8,1,2,'No authentication methods available.']],
@@ -72,10 +124,20 @@ export const authInstructionProfiles = [
   {name:model + 'AuthModel.View', resolve:relocateStatusLiteralLayouts, layouts:[2,6].map(register => ({
     literals:[[0,-12,register,register,'Navigate']],
   }))},
-  {name:model + 'AuthModel.updateStart', resolve:relocateStatusLiteralGroup, occurrences:2,
-    literals:[[0,-48,1,1,'authorization code...']]},
+  {name:model + 'AuthModel.updateStart', resolve:relocateStatusLiteralLayouts, layouts:[2, 3].map(occurrences => ({
+    occurrences, literals:[[0,-48,1,1,'authorization code...']],
+  }))},
   {name:model + 'AuthModel.updateStart', resolve:relocateStatusLiteralGroup,
     literals:[[0,-32,1,1,'authorization code...']]},
+  {name:authView, optional:true, literals:[[0, 8, 3, 4, ' Cancelling sign-in...']],
+    verifiedCalls:[[20, 'runtime.concatstring2']],
+    resolve(buffer, metadata, profile) {
+      try { return relocateStatusLiteralGroup(buffer, metadata, profile); }
+      catch (error) {
+        if (error instanceof CliCompatibilityError) return {...profile, literals:[], verifiedCalls:[]};
+        throw error;
+      }
+    }},
 ];
 
 // Relocate a whole display expression within its named Go function. Every

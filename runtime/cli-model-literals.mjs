@@ -1,61 +1,98 @@
 import { collectOrchestratorEffortSites } from './cli-orchestrator-literals.mjs';
 import { CliCompatibilityError } from './cli-compatibility.mjs';
-import { relocateStatusLiteralGroup } from './cli-panel-status-profiles.mjs';
+import { relocateStatusLiteralGroup, relocateStatusLiteralLayouts } from './cli-panel-status-profiles.mjs';
 import { fileOffsetFor, pageAddress } from './native-strings.mjs';
 
 const model = 'google3/third_party/jetski/cli/model/model.';
 const backend = 'google3/third_party/jetski/cli/backend/backend.';
 const style = 'google3/third_party/golang/charm_land/lipgloss/v/v2/lipgloss.';
 
-// Model identifiers, including the effort map's low/medium/etc. keys, are not
-// display strings. Patch only the independent description written to each value.
+const selectionMethods = [model + '(*SelectorModel).selectRow.func1', model + 'SelectorModel.selectRow.func1'];
+function resolveSelectRow(buffer, metadata, profile) {
+  const target = selectionMethods.find(name => metadata.functions.has(name));
+  return relocateStatusLiteralGroup(buffer, metadata, target ? {...profile, name:target} : profile);
+}
+
+// Model identifiers, including the effort map's none/low/medium/etc. keys, are
+// not display strings. Patch only the independent description written to each value.
 const descriptions = [
-  [0x1028, 0x1008, 4, 1, 'Faster responses, lighter reasoning — great for simpler tasks'],
   [0x1070, 0x1050, 4, 4, 'Balanced speed and reasoning quality for most tasks'],
   [0x10b8, 0x1098, 4, 4, 'Deeper reasoning for complex problems — slower but stronger'],
   [0x1100, 0x10e0, 4, 4, 'Extra-deep reasoning for demanding problems — slower than high'],
   [0x1160, 0x1128, 1, 4, 'Maximum reasoning for the hardest problems — slowest but most thorough'],
 ];
 export const modelLiteralProfiles = [
+  {name:model + 'init', optional:true, resolve(buffer, metadata, profile) {
+    try { return relocateStatusLiteralGroup(buffer, metadata, profile); }
+    catch (error) {
+      if (error instanceof CliCompatibilityError) return {...profile, literals:[], verifiedCalls:[]};
+      throw error;
+    }
+  }, literals:[[0x1118, 0x10f8, 4, 1, 'No reasoning — fastest responses for straightforward tasks']],
+    verifiedCalls:[[0x10f4, 'runtime.mapassign_faststr']]},
+  {name:model + 'init', resolve:relocateStatusLiteralLayouts, layouts:[1, 4].map(lenReg => ({
+    literals:[[0x1028, 0x1008, 4, lenReg, 'Faster responses, lighter reasoning — great for simpler tasks']],
+    verifiedCalls:[[0x1004, 'runtime.mapassign_faststr']],
+  }))},
   ...descriptions.map(literal => ({
     name:model + 'init', literals:[literal], verifiedCalls:[[literal[1] - 4, 'runtime.mapassign_faststr']],
+    resolve:relocateStatusLiteralGroup,
   })),
-  // Both pointer selection and "/model NAME" format the user-visible confirmation.
-  ...[model + 'SelectorModel.selectRow.func1',
-    'google3/third_party/jetski/cli/commands/commands.(*modelCommand).Execute.func2'].map(name => ({
-    name, literals:[[0,8,0,1,'Model set to %s',24]],
-  })),
-  {name:model + 'SelectorModel.selectRow.func1', optional:true,
-    literals:[[0,8,0,1,' with a %s context window',24]], verifiedCalls:[[48,'runtime.concatstring2']]},
-  // The optional context window and closing parenthesis are separate concat arguments.
-  {name:model + 'SelectorModel.renderRow', literals:[[0x2f8,0x2dc,1,2,' (current']],
-    verifiedCalls:[[0x300,'runtime.concatstring3']]},
-  {name:model + 'EffortSelectorModel.renderGauge', literals:[[0xa50,0xa58,3,4,'  (current)']],
-    verifiedCalls:[[0xa5c,'runtime.concatstring2']]},
-  ...['SelectorModel.effortCellWidth', 'SelectorModel.renderContextChip'].map(method => ({
-    name:model + method, literals:[[0,8,0,1,'  Effort  ']], verifiedCalls:[[12,style + 'Width']],
-  })),
-  // Translate both the measured caption and the rendered caption.
-  {name:model + 'SelectorModel.renderEffortBar', literals:[
-    [0xa28,0xa30,0,1,'  Effort  '], [0xa5c,0xa64,2,3,'Effort'],
-  ], verifiedCalls:[[0xa34,style + 'Width'],[0xab4,style + 'Style.Render']]},
-].map(profile => ({...profile, resolve:relocateStatusLiteralGroup}));
+  ...[
+    // Both pointer selection and "/model NAME" format the user-visible confirmation.
+    {name:model + 'SelectorModel.selectRow.func1', resolve:resolveSelectRow,
+      literals:[[0,8,0,1,'Model set to %s',24]]},
+    {name:'google3/third_party/jetski/cli/commands/commands.(*modelCommand).Execute.func2',
+      literals:[[0,8,0,1,'Model set to %s',24]]},
+    ...selectionMethods.map(name => ({
+      name, optional:true,
+      literals:[[0,8,0,1,' with a %s context window',24]], verifiedCalls:[[48,'runtime.concatstring2']],
+    })),
+    // The optional context window and closing parenthesis are separate concat arguments.
+    {name:model + 'SelectorModel.renderRow', literals:[[0x2f8,0x2dc,1,2,' (current']],
+      verifiedCalls:[[0x300,'runtime.concatstring3']]},
+    {name:model + 'EffortSelectorModel.renderGauge', literals:[[0xa50,0xa58,3,4,'  (current)']],
+      verifiedCalls:[[0xa5c,'runtime.concatstring2']]},
+    {name:model + 'SelectorModel.effortCellWidth', literals:[[0,8,0,1,'  Effort  ']], verifiedCalls:[[12,style + 'Width']]},
+    {name:model + 'SelectorModel.renderContextChip', optional:true, literals:[[0,8,0,1,'  Effort  ']], verifiedCalls:[[12,style + 'Width']]},
+    // Translate both the measured caption and the rendered caption.
+    {name:model + 'SelectorModel.renderEffortBar', literals:[
+      [0xa28,0xa30,0,1,'  Effort  '], [0xa5c,0xa64,2,3,'Effort'],
+    ], verifiedCalls:[[0xa34,style + 'Width'],[0xab4,style + 'Style.Render']]},
+  ].map(profile => ({...profile, resolve:profile.resolve ?? relocateStatusLiteralGroup})),
+];
 
 // The two-role picker adds a display label and a position counter in its compact
 // and expanded layouts. Keep the selector's search keys and stored IDs in English.
 const orchestratorPicker = model + 'renderOrchestratorRow';
-const selection = model + 'SelectorModel.selectRow.func1';
-modelLiteralProfiles.push({name:selection,optional:true,occurrences:2,resolve:relocateStatusLiteralGroup,
-  literals:[[0,8,0,1,'Model set to %s: %s',24]]});
+for (const selection of selectionMethods) {
+  modelLiteralProfiles.push({name:selection,optional:true,occurrences:2,resolve:relocateStatusLiteralGroup,
+    literals:[[0,8,0,1,'Model set to %s: %s',24]]});
+}
 const detail = model + 'SelectorModel.renderOrchestratorDetail';
+for (const [name, layouts] of [
+  [detail, [
+    {literals:[[0,-4,2,1,'Orchestrator'],[0x32c,0x328,5,1,'Orchestrator']]},
+    {literals:[[0,-4,0,1,'Orchestrator'],[0x264,0x260,6,1,'Orchestrator']]},
+    {literals:[[0,-4,0,1,'Orchestrator'],[0x268,0x264,7,1,'Orchestrator']]},
+  ]],
+  [orchestratorPicker, [
+    {literals:[[0,-4,9,10,'Orchestrator']]},
+    {literals:[[0,-4,10,1,'Orchestrator']]},
+  ]],
+]) {
+  modelLiteralProfiles.push({name, optional:true, layouts,
+    resolve:(buffer, metadata, profile) => metadata.functions.has(orchestratorPicker)
+      ? relocateStatusLiteralLayouts(buffer, metadata, profile) : {...profile, literals:[], verifiedCalls:[]}});
+}
 for (const [name, literals, verifiedCalls] of [
-  [detail, [[0,-4,2,1,'Orchestrator'],[0x32c,0x328,5,1,'Orchestrator']]],
-  [orchestratorPicker, [[0,-4,9,10,'Orchestrator']]],
   [detail, [[0,8,0,1,'%d of %d',28]]],
   [orchestratorPicker, [[0,8,0,1,'%d of %d',28]]],
   [model + 'StatusLineModel.modelDisplayWithBadge', [[0,-16,1,2,'Orchestrator · ']], [[8,'runtime.concatstring2']]],
-  [selection, [[0,8,0,1,'Model set to %s: %s plans, %s executes',24]]],
-  [selection, [[0,8,0,1,"Model set to %s; couldn't save its planner and executor, so the previous ones stay: %v",24]]],
+  ...selectionMethods.flatMap(selection => [
+    [selection, [[0,8,0,1,'Model set to %s: %s plans, %s executes',24]]],
+    [selection, [[0,8,0,1,"Model set to %s; couldn't save its planner and executor, so the previous ones stay: %v",24]]],
+  ]),
 ]) {
   modelLiteralProfiles.push({name, optional:true, literals, verifiedCalls,
     resolve:(buffer, metadata, profile) => metadata.functions.has(orchestratorPicker)
@@ -71,13 +108,23 @@ for (const [name, literals, verifiedCalls, guards] of [
   [modeRow, [[0,8,3,4,'[Custom]']], [[0x58,modeRender]]],
   [modeRow, [[0,8,3,4,'[Default (Gemini Pro)]']], [[0x58,modeRender]]],
   [modeRow, [[0,8,3,4,'Custom']], [[0x58,modeRender]]],
-  [modeRow, [[0,-12,4,3,'Custom'],[8,-8,5,4,'Default (Gemini Pro)']], [], [[-4,0x9a841063],[16,0x9a851084]]],
-  [model + 'StatusLineModel.modelDisplayWithBadge', [[0,8,3,4,'Orchestrator · Default (Gemini Pro)']], [[0x50,modeRender]]],
 ]) {
   modelLiteralProfiles.push({name, literals, verifiedCalls, guards, optional:true,
     resolve:(buffer, metadata, profile) => metadata.functions.has(modeRow)
       ? relocateStatusLiteralGroup(buffer, metadata, profile) : {...profile,literals:[],verifiedCalls:[],guards:[]}});
 }
+modelLiteralProfiles.push({name:model + 'StatusLineModel.modelDisplayWithBadge', optional:true,
+  layouts:[0x50, 0x88].map(offset => ({
+    literals:[[0,8,3,4,'Orchestrator · Default (Gemini Pro)']],
+    verifiedCalls:[[offset, modeRender]],
+  })),
+  resolve:(buffer, metadata, profile) => metadata.functions.has(modeRow)
+    ? relocateStatusLiteralLayouts(buffer, metadata, profile) : {...profile,literals:[],verifiedCalls:[],guards:[]}});
+modelLiteralProfiles.push({name:modeRow, optional:true, layouts:[
+  {literals:[[0,-12,4,3,'Custom'],[8,-8,5,4,'Default (Gemini Pro)']], guards:[[-4,0x9a841063],[16,0x9a851084]]},
+  {literals:[[0,20,3,4,'Custom'],[8,24,4,5,'Default (Gemini Pro)']], guards:[[16,0x9a841063],[28,0x9a851084]]},
+], resolve:(buffer, metadata, profile) => metadata.functions.has(modeRow)
+  ? relocateStatusLiteralLayouts(buffer, metadata, profile) : {...profile,literals:[],verifiedCalls:[],guards:[]}});
 
 // The context override is rendered separately from the model name and ID.
 modelLiteralProfiles.push(
@@ -123,42 +170,93 @@ function orchestratorCaptions(buffer, metadata) {
   return matches[0];
 }
 
+function findNameColumnWidthBranchSites(buffer, fn, consumer) {
+  const word = offset => buffer.readUInt32LE(fn.fileOffset + offset);
+  const widthCalls = [];
+  for (let at = 8; at + 8 <= fn.size; at += 4) {
+    const insn = word(at);
+    if (insn >>> 26 === 0x25 && fn.rva + at + (insn << 6 >> 6) * 4 === consumer.rva &&
+        word(at - 8) === 0xaa1f03e2 && (word(at - 4) >>> 26) === 5 &&
+        ((word(at + 4) & 0xffc003ff) >>> 0) === 0xf94003e2) {
+      widthCalls.push(at);
+    }
+  }
+  if (widthCalls.length !== 1) return [];
+  const target = widthCalls[0];
+  const literalSites = [], stackSites = [];
+  for (let at = 8; at + 4 <= fn.size; at += 4) {
+    const jump = word(at);
+    if (jump >>> 26 !== 5 || at + (jump << 6 >> 6) * 4 !== target) continue;
+    const prev = word(at - 4);
+    if (at >= 12 && word(at - 12) === 0xb27e07e1 &&
+        ((word(at - 8) & 0x9f00001f) >>> 0) === 0x90000000 &&
+        ((prev & 0xffc003ff) >>> 0) === 0x91000000) {
+      const offset = at - 4, fileOffset = fn.fileOffset + offset, contextFileOffset = fn.fileOffset + at - 12;
+      literalSites.push({functionName:fn.name, rva:fn.rva + offset, fileOffset, word:prev,
+        pointerRegister:0, lengthRegister:1, replayFirst:true, contextFileOffset,
+        originalContext:Buffer.from(buffer.subarray(contextFileOffset, fn.fileOffset + at + 4))});
+    } else if (((prev & 0xffc07fff) >>> 0) === 0xa94007e0) {
+      const offset = at - 4, fileOffset = fn.fileOffset + offset;
+      stackSites.push({functionName:fn.name, rva:fn.rva + offset, fileOffset, word:prev,
+        pointerRegister:0, lengthRegister:1, replayFirst:true, contextFileOffset:fileOffset,
+        originalContext:Buffer.from(buffer.subarray(fileOffset, fn.fileOffset + at + 4))});
+    }
+  }
+  return literalSites.length === 1 && stackSites.length === 3 ? [...literalSites, ...stackSites] : [];
+}
+
 /** Translate the built-in group and variant captions at their display consumers. */
 export function collectCliModelVariantDisplayStrings(buffer, dictionary, metadata) {
   const sites = [], unsupported = [];
-  for (const [method, callee, guards, callIndex, index, pointerRegister, lengthRegister, replayFirst] of [
-    ['nameColumnWidth', style + 'Width', [0xaa0403e1, null, 0xf940d3e2], 1, 0, 0, 1, true],
-    ['SelectorModel.renderRow', model + 'padRight',
-      [0xaa0403e1, 0xaa0303e2, null, 0x912723fb, 0x91402f7b, 0xa9000760], 2, 1, 0, 1, false],
-    ['SelectorModel.renderVariantChip', style + 'Style.Render',
-      [0x911da3fb, 0x9140577b, 0xa9401363, 0x911da3fb, 0x9140137b, 0xa9001363, 0x910023e3, 0x91402fe4,
+  for (const [method, callee, layouts] of [
+    ['nameColumnWidth', style + 'Width', [
+      {guards:[0xaa0403e1, null, 0xf940d3e2], callIndex:1, index:0, pointerRegister:0, lengthRegister:1, replayFirst:true},
+    ]],
+    ['SelectorModel.renderRow', model + 'padRight', [
+      {guards:[0xaa0403e1, 0xaa0303e2, null, 0x912723fb, 0x91402f7b, 0xa9000760], callIndex:2, index:1, pointerRegister:0, lengthRegister:1, replayFirst:false},
+    ]],
+    ['SelectorModel.renderVariantChip', style + 'Style.Render', [
+      {guards:[0x911da3fb, 0x9140577b, 0xa9401363, 0x911da3fb, 0x9140137b, 0xa9001363, 0x910023e3, 0x91402fe4,
         0x911de084, 0xd2800158, 0xacc14490, 0xac814470, 0xacc14490, 0xac814470, 0xd1000718, 0xb5ffff78,
-        0xf9400099, 0xf9000079, 0x914013e0, 0x911da000, 0xb24003e1, 0xaa0103e2], 22, 2, 3, 4, true],
+        0xf9400099, 0xf9000079, 0x914013e0, 0x911da000, 0xb24003e1, 0xaa0103e2],
+        callIndex:22, index:2, pointerRegister:3, lengthRegister:4, replayFirst:true},
+      {guards:[0x911c43fb, 0x91409f7b, 0xa9400760, 0x913ce3fb, 0x9140477b, 0xa9000760, 0x910023e0, 0x914067e1,
+        0x910de021, 0xd2800158, 0xacc14430, 0xac814410, 0xacc14430, 0xac814410, 0xd1000718, 0xb5ffff78,
+        0xf9400039, 0xf9000019, 0x914047e0, 0x913ce000, 0xb24003e1, 0xaa0103e2],
+        callIndex:22, index:2, pointerRegister:0, lengthRegister:1, replayFirst:true},
+    ]],
   ]) {
     const name = model + method, fn = metadata.functions.get(name), consumer = metadata.functions.get(callee);
-    const matches = [];
+    let matched = [];
     if (fn && consumer && !metadata.ambiguousFunctions?.has(name) && !metadata.ambiguousFunctions?.has(callee)) {
       const word = offset => buffer.readUInt32LE(fn.fileOffset + offset);
-      for (let start = 0; start + 4 * Math.max(callIndex + 1, guards.length) <= fn.size; start += 4) {
-        // Frame offsets vary with Go's stack allocation. Match ADD/LDR base,
-        // destination and shift, leaving just the displacement unconstrained.
-        if (!guards.every((expected, i) => {
-          if (expected === null) return true;
-          const actual = word(start + 4 * i);
-          if (method === 'nameColumnWidth' && i === 0) return actual === expected || actual === 0xaa0303e1;
-          const variableFrame = (expected >>> 24 === 0x91 && expected !== 0x910023e3) ||
-            (method === 'nameColumnWidth' && i === 2);
-          return variableFrame ? (actual & 0xffc003ff) === (expected & 0xffc003ff) : actual === expected;
-        })) continue;
-        const call = start + 4 * callIndex, instruction = word(call);
-        if (instruction >>> 26 !== 0x25 || fn.rva + call + (instruction << 6 >> 6) * 4 !== consumer.rva) continue;
-        const offset = start + 4 * index, fileOffset = fn.fileOffset + offset, contextFileOffset = fn.fileOffset + start;
-        matches.push({functionName:name, rva:fn.rva + offset, fileOffset, word:word(offset),
-          pointerRegister, lengthRegister, replayFirst, contextFileOffset,
-          originalContext:Buffer.from(buffer.subarray(contextFileOffset, fn.fileOffset + Math.max(call + 4, start + guards.length * 4)))});
+      for (const {guards, callIndex, index, pointerRegister, lengthRegister, replayFirst} of layouts) {
+        const matches = [];
+        for (let start = 0; start + 4 * Math.max(callIndex + 1, guards.length) <= fn.size; start += 4) {
+          // Frame offsets vary with Go's stack allocation. Match ADD/LDR base,
+          // destination and shift, leaving just the displacement unconstrained.
+          if (!guards.every((expected, i) => {
+            if (expected === null) return true;
+            const actual = word(start + 4 * i);
+            if (method === 'nameColumnWidth' && i === 0) return actual === expected || actual === 0xaa0303e1 || actual === 0xaa0303e0;
+            const variableFrame = (expected >>> 24 === 0x91 && expected !== 0x910023e3 && expected !== 0x910023e0) ||
+              (method === 'nameColumnWidth' && i === 2);
+            return variableFrame ? (actual & 0xffc003ff) === (expected & 0xffc003ff) : actual === expected;
+          })) continue;
+          const call = start + 4 * callIndex, instruction = word(call);
+          if (instruction >>> 26 !== 0x25 || fn.rva + call + (instruction << 6 >> 6) * 4 !== consumer.rva) continue;
+          const offset = start + 4 * index, fileOffset = fn.fileOffset + offset, contextFileOffset = fn.fileOffset + start;
+          matches.push({functionName:name, rva:fn.rva + offset, fileOffset, word:word(offset),
+            pointerRegister, lengthRegister, replayFirst, contextFileOffset,
+            originalContext:Buffer.from(buffer.subarray(contextFileOffset, fn.fileOffset + Math.max(call + 4, start + guards.length * 4)))});
+        }
+        if (matches.length === 1) { matched = matches; break; }
+      }
+      if (!matched.length && method === 'nameColumnWidth') {
+        matched = findNameColumnWidthBranchSites(buffer, fn, consumer);
       }
     }
-    if (matches.length === 1) sites.push(matches[0]);
+    if (matched.length) sites.push(...matched);
     else unsupported.push(method);
   }
   if (unsupported.length) return {imageBase:metadata.imageBase, entries:[], sites:[], unsupported};
@@ -244,13 +342,13 @@ export function collectCliModelEffortDisplayStrings(buffer, dictionary, metadata
   // This loop copies each model option's display string into a temporary
   // []string for gaugeCellWidth; it never writes back to the model options.
   const measure = metadata.functions.get(measureName), caption = measured.literals[0][0];
-  const loop = [0xf9000106, 0x91008063, 0x910004a5, 0xeb0400bf, 0x540001aa,
+  const loop = [0xf9000106, [0x91008063, 0x9100c063], 0x910004a5, 0xeb0400bf, 0x540001aa,
     0xa9401c66, 0xeb0200bf, 0x540003c2, 0x8b051008, 0xf9000507];
   const start = caption - 0x58, barrier = metadata.functions.get('runtime.gcWriteBarrier2');
   const at = start + 0x38;
   const word = offset => buffer.readUInt32LE(measure.fileOffset + offset);
   const call = at >= 0 ? word(at) : 0;
-  if (start < 0 || !loop.every((expected, i) => word(start + 4 * i) === expected) ||
+  if (start < 0 || !loop.every((expected, i) => Array.isArray(expected) ? expected.includes(word(start + 4 * i)) : word(start + 4 * i) === expected) ||
       ((word(at - 16) & 0x9f00001f) >>> 0) !== 0x9000001b ||
       ((word(at - 12) & 0xffc003ff) >>> 0) !== 0xb9400367 ||
       word(at - 8) !== 0x34fffe87 || word(at - 4) !== 0xf9400107 ||
@@ -262,10 +360,10 @@ export function collectCliModelEffortDisplayStrings(buffer, dictionary, metadata
   site(measure, start + 20, 6, 7, start, caption, true);
 
   const strings = dictionary?.strings ?? dictionary, entries = [], missing = [];
-  for (const original of ['low','medium','high','xhigh','max']) {
+  for (const original of ['none','low','medium','high','xhigh','max']) {
     const translated = strings['cli-model-effort:' + original];
     if (typeof translated === 'string' && translated) entries.push({original, translated, sourceLength:Buffer.byteLength(original)});
-    else missing.push({original, functionName:render.name});
+    else if (original !== 'none') missing.push({original, functionName:render.name});
   }
   sites.push(...collectOrchestratorEffortSites(buffer, metadata));
   return {imageBase:metadata.imageBase, entries, missing, sites, matchContent:true, requireAllSites:true};

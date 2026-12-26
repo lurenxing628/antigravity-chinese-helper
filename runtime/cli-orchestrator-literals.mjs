@@ -29,13 +29,13 @@ export function collectOrchestratorEffortSites(buffer, metadata) {
   });
   const layouts = [
     // Compact: the middle argument of "[" + label + "]".
-    {layouts:[0x78,0x80].map(offset => bracketed(model + 'renderSlideChevron', offset))},
+    {layouts:[0x78,0x80,0x88].map(offset => bracketed(model + 'renderSlideChevron', offset))},
     // The focused label was passed directly to renderEffortText until 1.5.17,
     // which brackets its display copy. Both layouts keep the original style key.
     {layouts:[
       {literals:[], guards:[[0x6c8,0xb24003e4],[0x6c0,0xaa0003e2],[0x6c4,0xaa0103e3]],
         verifiedCalls:[[0x6d4,model + 'renderEffortText']], pointerRegister:2, lengthRegister:3},
-      ...[0x78,0x80].map(offset => bracketed('runtime.concatstring2', offset)),
+      ...[0x78,0x80,0x88].map(offset => bracketed('runtime.concatstring2', offset)),
     ]},
     // Unfocused: the row builds a one-element []string for Style.Render.
     {literals:[], guards:[[0,0xa9001363],[0x3c,0xb24003e1],[0x40,0xaa0103e2]],

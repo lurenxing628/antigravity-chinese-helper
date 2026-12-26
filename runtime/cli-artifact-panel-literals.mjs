@@ -11,6 +11,7 @@ const toolWindow = '(*btwModel).noAnswerToolStepsWindow';
 const toolSummary = store + 'summarizeBtwToolLines';
 const lipgloss = 'google3/third_party/golang/charm_land/lipgloss/v/v2/lipgloss.';
 const artifactOutput = store + '(*Manager).addCommandOutputWith';
+const artifactOutputOptions = store + '(*Manager).addCommandOutputWithOptions';
 
 const formats = (method, ...texts) => ({name:model + method, optional:true, formats:texts});
 const group = (method, literals, verifiedCalls = []) => ({
@@ -64,24 +65,33 @@ export const cliArtifactPanelLiteralProfiles = [
   group('artifactSearchInputWidth', [[0, 8, 0, 1, '  Search: / ']], [[12, lipgloss + 'Width']]),
   group(detail + 'renderOutlineView', [[0, 8, 5, 6, ' — Outline ']], [[12, 'runtime.concatstring3']]),
   // The turn is sent before this separate command output is assembled.
-  group(detail + 'dismiss.func1', [[0, 8, 1, 2, 'Comments on '], [20, 28, 5, 6, ':\n', undefined, 'cli-artifact-status:']],
-    [[-8, 'google3/third_party/jetski/cli/store/store.(*Manager).handleUserInput'], [40, 'runtime.concatstring4'],
-      [116, artifactOutput]]),
+  {name:model + detail + 'dismiss.func1', optional:true, resolve:relocateStatusLiteralLayouts,
+    literals:[[0, 8, 1, 2, 'Comments on '], [20, 28, 5, 6, ':\n', undefined, 'cli-artifact-status:']],
+    layouts:[
+      {verifiedCalls:[[-8, store + '(*Manager).handleUserInput'], [40, 'runtime.concatstring4'], [116, artifactOutput]]},
+      {verifiedCalls:[[-8, store + '(*Manager).handleUserInput'], [40, 'runtime.concatstring4'], [176, artifactOutputOptions]]},
+      {verifiedCalls:[[-8, store + '(*Manager).handleUserInput'], [40, 'runtime.concatstring4'], [128, artifactOutputOptions]]},
+    ]},
   formats(artifacts + 'renderFilePreview', '  ... %d more lines'),
   formats(artifacts + 'RenderHeader', 'Action required (%d left)'),
   formats(artifacts + 'View', 'Media · %d items (enter to expand)'),
   ...[
-    ['submitAndExit.func1', 'Review submitted', 12, 24],
-    ['viewReadOnly.func1', "Media from a remote agent can't be opened here yet", 2, 20],
-  ].map(([method, text, register, call]) => group(artifacts + method,
-    [[0, 8, register, register + 1, text]],
-    [[call, artifactOutput]])),
+    ['submitAndExit.func1', 'Review submitted', [[12, 24, artifactOutput], [13, 88, artifactOutputOptions], [9, 72, artifactOutputOptions]]],
+    ['viewReadOnly.func1', "Media from a remote agent can't be opened here yet", [[2, 20, artifactOutput], [7, 84, artifactOutputOptions], [6, 68, artifactOutputOptions]]],
+  ].map(([method, text, layouts]) => ({
+    name:model + artifacts + method, optional:true, resolve:relocateStatusLiteralLayouts,
+    layouts:layouts.map(([register, call, callee]) => ({
+      literals:[[0, 8, register, register + 1, text]], verifiedCalls:[[call, callee]],
+    })),
+  })),
   group('ArtifactReviewModel.StatusLine', [
     [0, -12, 2, 1, 'artifact', undefined, 'cli-artifact-status:'],
     [8, -8, 3, 2, 'artifacts', undefined, 'cli-artifact-status:'],
     [36, 44, 0, 1, '%d %s · /artifact to review', 60],
   ], [[20, 'runtime.convTstring']]),
-  formats('AskQuestionModel.View', 'Question %d/%d: %s'),
+  {name:model + 'AskQuestionModel.View', optional:true, formats:['Question %d/%d: %s'],
+    resolve:(buffer, metadata, profile) => metadata.functions.has(model + 'AskQuestionModel.renderQuestion')
+      ? {...profile, name:model + 'AskQuestionModel.renderQuestion'} : profile},
   group('(*btwModel).hintText', [
     [0, 8, 5, 6, 'Tab to collapse'], [0x58, 0x38, 5, 5, 'Tab to expand'],
     [0xc4, 0xa4, 5, 5, '←/→ to navigate'], [0x130, 0x110, 6, 6, '/help <reply> to follow up'],
@@ -106,18 +116,33 @@ export const cliArtifactPanelLiteralProfiles = [
   group(noAnswer,[[0,8,3,4,thinkingBtw]],[[12,'runtime.concatstring2']]),
   group(noAnswer,[[0,8,5,6,endedBtw],[16,-12,1,2,'Error: ']],[[24,'runtime.concatstring3']]),
   group(noAnswer,[[0,8,1,2,'Error: ']],[[12,'runtime.concatstring2']]),
+  {name:model + 'noAnswerCardSpec.expandedFooter', optional:true, formats:[], optionalFormats:['↑/↓ to scroll (%d-%d of %d)']},
+  {name:model + 'noAnswerCardSpec.expandedFooter', optional:true, resolve:relocateStatusLiteralGroup,
+    literals:[[0, 8, 3, 4, ' — Tab to collapse — ']], verifiedCalls:[[32, 'runtime.concatstring3']]},
+  {name:model + 'noAnswerCardSpec.expandedFooter', optional:true, resolve:relocateStatusLiteralGroup,
+    literals:[[0, 8, 3, 4, ' — Tab to collapse · Press Enter/Esc to dismiss']], verifiedCalls:[[20, 'runtime.concatstring2']]},
+  {...group('formatCollapsedToolSteps', [[0, 8, 0, 1, '%s… (%d earlier tool lines)', 24]]), occurrences:2},
+  group('formatCollapsedToolSteps', [[0, 8, 0, 1, '%s… (%d tool lines)', 24]]),
   ...[
-    [card,{occurrences:2,literals:[[0,-16,7,6,dismissBtw]],guards:[[-12,0x9a8610a5],[8,0x9a8710c6]]}],
+    [card,{layouts:[
+      {occurrences:2,literals:[[0,-16,7,6,dismissBtw]],guards:[[-12,0x9a8610a5],[8,0x9a8710c6]]},
+      {occurrences:2,literals:[[0,-12,7,6,dismissBtw]],guards:[[-8,0x9a8610a5],[8,0x9a8710c6]]},
+    ]}],
     [card,{literals:[[0,-4,4,3,'Tab to collapse · Press Enter/Esc to dismiss']]}],
-    [card,{literals:[[0,8,1,2,'Tab to collapse — ']],verifiedCalls:[[24,'runtime.concatstring2']]}],
+    [card,{layouts:[24,20].map(offset => ({literals:[[0,8,1,2,'Tab to collapse — ']],verifiedCalls:[[offset,'runtime.concatstring2']]}))}],
     ...[card,toolWindow].flatMap(method => [
       [method,{literals:[[0,-4,0,1,'Tab to expand · Press Enter/Esc to dismiss']]}],
-      [method,{literals:[[0,8,1,2,'Tab to expand — ']],verifiedCalls:[[method === card ? 28 : 24,'runtime.concatstring2']]}],
+      [method,{layouts:(method === card ? [28,24] : [24]).map(offset => ({
+        literals:[[0,8,1,2,'Tab to expand — ']],verifiedCalls:[[offset,'runtime.concatstring2']],
+      }))}],
     ]),
     [toolWindow,{literals:[[0,-12,4,4,dismissBtw]],guards:[[-8,0x9a841061],[8,0x9a841060]],verifiedCalls:[[16,model + 'wrappedHeight']]}],
   ].map(([method,profile]) => ({name:model + method, optional:true,
-    resolve:(buffer,metadata,current) => metadata.functions.has(model + noAnswer)
-      ? relocateStatusLiteralGroup(buffer,metadata,current) : {...current,literals:[],guards:[],verifiedCalls:[]},
+    resolve:(buffer,metadata,current) => {
+      if (!metadata.functions.has(model + noAnswer)) return {...current,literals:[],guards:[],verifiedCalls:[]};
+      return current.layouts ? relocateStatusLiteralLayouts(buffer,metadata,current)
+        : relocateStatusLiteralGroup(buffer,metadata,current);
+    },
     ...profile,
   })),
   {name:store + 'formatBtwToolStep', optional:true, resolve:relocateStatusLiteralGroup,

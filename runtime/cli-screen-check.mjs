@@ -40,7 +40,7 @@ export async function verifyLocalizedCliScreen(binaryPath) {
       });
       child.stderr.on('data', chunk => { diagnostics = (diagnostics + chunk).slice(-400); });
       child.once('error', reject);
-      exited.then(code => reject(new Error(`汉化副本未显示中文启动界面（退出码 ${code ?? 'signal'}）${diagnostics.trim()}`)));
+      exited.then(code => reject(new Error(`汉化副本未显示中文启动界面（${code === null ? '因信号终止' : `退出码 ${code}`}）${diagnostics.trim() ? `：${diagnostics.trim()}` : ''}`)));
       timer = setTimeout(() => reject(new Error('汉化副本启动界面在 8 秒内未显示中文')), 8000);
     });
   } finally {

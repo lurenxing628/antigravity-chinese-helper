@@ -86,8 +86,32 @@ export const cliOnboardingLiteralProfiles = [
       return relocateStatusLiteralGroup(buffer,metadata,profile);
     }},
   {name:consent,literals:[[0,8,0,1,analyticsNotice,28]]},
+  {name:consent,literals:[[0,8,0,1,'%s does not collect any of your prompts, content, or model responses but still collects general usage patterns such as feature adoption and active user counts.',28]],
+    resolve:(buffer, metadata, profile) => {
+      try { return relocateStatusLiteralGroup(buffer, metadata, profile); }
+      catch (error) {
+        if (error instanceof CliCompatibilityError && !metadata.functions.has(wizard + 'telemetryCheckboxHidden')) {
+          return {...profile, literals:[], verifiedCalls:[]};
+        }
+        throw error;
+      }
+    }},
+  {name:consent,literals:[[0,-16,1,2,'Telemetry is turned off for your account. ']], verifiedCalls:[[8,'runtime.concatstring2']],
+    resolve:(buffer, metadata, profile) => {
+      try { return relocateStatusLiteralGroup(buffer, metadata, profile); }
+      catch (error) {
+        if (error instanceof CliCompatibilityError && !metadata.functions.has(wizard + 'telemetryCheckboxHidden')) {
+          return {...profile, literals:[], verifiedCalls:[]};
+        }
+        throw error;
+      }
+    }},
   {name:consent,resolve:relocateStatusLiteralLayouts,
-    layouts:[2,4].map(register => ({literals:[[0,-28,1,2,securityNotice],[28,24,5,register,securityNotice]]})),
+    layouts:[
+      ...[2,4].map(register => ({literals:[[0,-28,1,2,securityNotice],[28,24,5,register,securityNotice]]})),
+      {literals:[[0,-28,1,2,securityNotice],[24,20,2,1,securityNotice],[40,36,2,1,securityNotice]]},
+      {literals:[[0,-28,1,2,securityNotice],[24,20,2,1,securityNotice]]},
+    ],
     verifiedCalls:[[8,'runtime.concatstring3']]},
   rendered(consent,'Terms of Service & Data Use',3,0x58),
   {name:consent,literals:[[0,8,0,1,'Yes, I agree to help improve %s by allowing',28]]},
@@ -97,12 +121,16 @@ export const cliOnboardingLiteralProfiles = [
       name:consent,literals:[[0,8,2,3,text]],verifiedCalls:[[
         0x7ac-[0x70c,0x730,0x748,0x760][index],onboarding+'fitsAuthored']],
     })),
-  ...[['      Terms and Privacy:',1,12,addLine],['      Links:',1,12,addLine],
-    ['Terms of Service: https://cloud.google.com/terms',4,20,onboarding+'hangingWrap'],
-    ['Privacy Notice (excluding product analytics data): https://cloud.google.com/terms/cloud-privacy-notice',4,20,onboarding+'hangingWrap'],
-    ['Terms of Service: https://antigravity.google/terms',4,20,onboarding+'hangingWrap'],
-    ['Privacy Policy: https://policies.google.com/privacy',4,20,onboarding+'hangingWrap']].map(([text,reg,at,consumer]) =>
-      ({name:consent,literals:[[0,8,reg,reg+1,text]],verifiedCalls:[[at,consumer]]})),
-  ...[['[Previous]',2,1],['Previous',3],['[Done]',3],['Done',3]].map(([text,...registers]) =>
+  ...[['      Terms and Privacy:',1,12,addLine,false],['      Links:',1,12,addLine,true],
+    ['Terms of Service: https://cloud.google.com/terms',4,20,onboarding+'hangingWrap',false],
+    ['Privacy Notice (excluding product analytics data): https://cloud.google.com/terms/cloud-privacy-notice',4,20,onboarding+'hangingWrap',false],
+    ['Terms of Service: https://antigravity.google/terms',4,20,onboarding+'hangingWrap',true],
+    ['Privacy Policy: https://policies.google.com/privacy',4,20,onboarding+'hangingWrap',true]].map(([text,reg,at,consumer,repeatable]) =>
+      repeatable
+        ? {name:consent, resolve:relocateStatusLiteralLayouts, layouts:[2, 1].map(occurrences => ({
+            occurrences, literals:[[0,8,reg,reg+1,text]], verifiedCalls:[[at,consumer]],
+          }))}
+        : {name:consent,literals:[[0,8,reg,reg+1,text]],verifiedCalls:[[at,consumer]]}),
+  ...[['[Previous]',2,1,3],['Previous',3],['[Done]',3,1],['Done',3]].map(([text,...registers]) =>
     renderButton(wizard+'footerSecurityNotice',text,...registers)),
 ].map(profile => ({resolve:relocateStatusLiteralGroup,optional:true,...profile}));

@@ -6,7 +6,7 @@ const providerLabels = ['Gemini API key', 'Enterprise Gateway'];
 const displayFields = [
   [cli + 'render/render.BannerWithInfo', providerLabels, 1, 2, 'tuple'],
   [model + 'HelpModel.renderTabBar', ['general', 'commands', 'shortcuts'], 5, 6, 'tuple'],
-  [model + 'StatusLineModel.RenderBuiltIn', ['? for shortcuts'], 3, 4, 'tuple'],
+  [model + 'StatusLineModel.RenderBuiltIn', ['? for shortcuts'], [3, 4], [4, 5], 'tuple'],
   [cli + 'layout/layout.Column.renderKeyboardHints', ['Keyboard: '], 3, 4, 'tuple'],
   [model + 'SettingsModel.KeyboardHints', ['Clear Search/Exit'], 8, 9, 'field'],
   [cli + 'render/render.HintNavigate', ['Navigate'], 2, 3, 'return'],
@@ -62,47 +62,59 @@ export function collectCliNavigationLocalization(buffer, dictionary, metadata, c
       pointerFileOffset, lengthFileOffset, contextFileOffset,
       originalContext:Buffer.from(buffer.subarray(contextFileOffset, fn.fileOffset + end))};
   }
-  for (const [name, labels, pointer, length, role] of displayFields) {
+  for (const [name, labels, pointerSpec, lengthSpec, role] of displayFields) {
     const fn = find(name), found = new Set(), lengths = labels.map(s => Buffer.byteLength(s));
+    const registerPairs = Array.isArray(pointerSpec) ? pointerSpec.map((p, idx) => [p, lengthSpec[idx]]) : [[pointerSpec, lengthSpec]];
     for (let i = 0; fn && i + 24 <= fn.size; i += 4) {
       const word = n => buffer.readUInt32LE(fn.fileOffset + i + n);
-      const address = addressAt(buffer, fn, i, imageBase, pointer);
-      const original = originalAt(address, stringLengthImmediate(word(8), length), lengths);
-      if (!labels.includes(original)) continue;
-      // The tab list, status line and keyboard prefix build display-only Go string
-      // tuples. The frame address may need one or two ADDs in different builds.
-      let end = 16;
-      if (role === 'tuple') {
-        if (!masked(word(12), 0xff8003ff, 0x910003fb)) continue;
-        let tuple = 16;
-        if (masked(word(tuple), 0xff8003ff, 0x9100037b)) tuple += 4;
-        if (word(tuple) !== ((0xa9000360 | (length << 10) | pointer) >>> 0)) continue;
-        end = tuple + 4;
-      } else if (role === 'field') {
-        if (word(12) !== 0xa90524e8) continue; // KeyboardHints writes KeyHint.Action.
-      } else {
-        if (word(12) !== 0xf85f83fd || word(20) !== 0xd65f03c0) continue;
-        end = 24;
+      for (const [pointer, length] of registerPairs) {
+        const address = addressAt(buffer, fn, i, imageBase, pointer);
+        const original = originalAt(address, stringLengthImmediate(word(8), length), lengths);
+        if (!labels.includes(original)) continue;
+        // The tab list, status line and keyboard prefix build display-only Go string
+        // tuples. The frame address may need one or two ADDs in different builds.
+        let end = 16;
+        if (role === 'tuple') {
+          if (!masked(word(12), 0xff8003ff, 0x910003fb)) continue;
+          let tuple = 16;
+          if (masked(word(tuple), 0xff8003ff, 0x9100037b)) tuple += 4;
+          if (word(tuple) !== ((0xa9000360 | (length << 10) | pointer) >>> 0)) continue;
+          end = tuple + 4;
+        } else if (role === 'field') {
+          if (word(12) !== 0xa90524e8) continue; // KeyboardHints writes KeyHint.Action.
+        } else {
+          if (word(12) !== 0xf85f83fd || word(20) !== 0xd65f03c0) continue;
+          end = 24;
+        }
+        found.add(original);
+        add(literal(fn, i, pointer, i + 8, length, original, i + end));
+        break;
       }
-      found.add(original);
-      add(literal(fn, i, pointer, i + 8, length, original, i + end));
     }
     if (role === 'field' && !found.has('Clear Search/Exit')) {
       const keyHint = find(cli + 'layout/layout.KeyHint');
       const label = 'Clear Search/Exit';
+      const layouts = [
+        [1, 0, 0x2c, 0xa9000361, 0x60],
+        [1, 0, 0x30, 0xa9000361, 0x68],
+        [4, 3, 0x30, 0xa9000f64, 0x68],
+      ];
       for (let i = 4; fn && keyHint && i + 12 <= fn.size; i += 4) {
         const word = at => buffer.readUInt32LE(fn.fileOffset + at);
-        const address = addressAt(buffer, fn, i, imageBase, 1);
-        const original = originalAt(address, stringLengthImmediate(word(i - 4), 0), lengths);
         const jump = word(i + 8);
-        if (original !== label || jump >>> 26 !== 5) continue;
+        if (jump >>> 26 !== 5) continue;
         const join = i + 8 + (jump << 6 >> 6) * 4;
-        const format = join + 0x60;
-        // Group-aware hints choose the escape action before constructing KeyHint.
-        if (join <= i || format + 4 > fn.size || word(join + 0x2c) !== 0xa9000361 ||
-            callTarget(word(format), fn.rva + format) !== keyHint.rva) continue;
-        found.add(label);
-        add(literal(fn, i, 1, i - 4, 0, label, i + 12));
+        for (const [ptrReg, lenReg, storeDelta, storeWord, callDelta] of layouts) {
+          const address = addressAt(buffer, fn, i, imageBase, ptrReg);
+          const original = originalAt(address, stringLengthImmediate(word(i - 4), lenReg), lengths);
+          const format = join + callDelta;
+          // Group-aware hints choose the escape action before constructing KeyHint.
+          if (original !== label || join <= i || format + 4 > fn.size || word(join + storeDelta) !== storeWord ||
+              callTarget(word(format), fn.rva + format) !== keyHint.rva) continue;
+          found.add(label);
+          add(literal(fn, i, ptrReg, i - 4, lenReg, label, i + 12));
+          break;
+        }
       }
     }
     for (const label of labels) if (!found.has(label)) unsupported.push(label);
@@ -122,13 +134,25 @@ export function collectCliNavigationLocalization(buffer, dictionary, metadata, c
   const providersFound = new Set();
   for (let i = 40; help && barrier && i + 16 <= help.size; i += 4) {
     const word = n => buffer.readUInt32LE(help.fileOffset + i + n);
-    if (word(-40) !== 0xd10004c7 || word(-36) !== 0x8b0710a7 || word(-28) !== 0xf90004e8 ||
-        word(-16) !== 0x34000088 || word(-12) !== 0xf94000e8 || word(-4) !== 0xf9000328 ||
-        word(8) !== 0xf90000e8 || callTarget(word(-8),help.rva + i - 8) !== barrier.rva) continue;
-    const original = originalAt(addressAt(buffer, help, i, imageBase, 8), stringLengthImmediate(word(-32),8), providerLengths);
+    let reg = null;
+    if (word(-40) === 0xd10004c7 && word(-36) === 0x8b0710a7 && word(-28) === 0xf90004e8 &&
+        word(-16) === 0x34000088 && word(-12) === 0xf94000e8 && word(-4) === 0xf9000328 &&
+        word(8) === 0xf90000e8 && callTarget(word(-8),help.rva + i - 8) === barrier.rva) {
+      reg = 8;
+    } else if (word(-40) === 0xd1000425 && word(-36) === 0x8b051005 && word(-28) === 0xf90004a6 &&
+        word(-16) === 0x34000086 && word(-12) === 0xf94000a6 && word(-4) === 0xf9000326 &&
+        word(8) === 0xf90000a6 && callTarget(word(-8),help.rva + i - 8) === barrier.rva) {
+      reg = 6;
+    } else if (word(-40) === 0xd1000423 && word(-36) === 0x8b031003 && word(-28) === 0xf9000464 &&
+        word(-16) === 0x34000084 && word(-12) === 0xf9400064 && word(-4) === 0xf9000324 &&
+        word(8) === 0xf9000064 && callTarget(word(-8),help.rva + i - 8) === barrier.rva) {
+      reg = 4;
+    }
+    if (reg === null) continue;
+    const original = originalAt(addressAt(buffer, help, i, imageBase, reg), stringLengthImmediate(word(-32),reg), providerLengths);
     if (!providerLabels.includes(original)) continue;
     providersFound.add(original);
-    add(literal(help, i, 8, i - 32, 8, original, i + 12));
+    add(literal(help, i, reg, i - 32, reg, original, i + 12));
   }
   for (const provider of providerLabels) if (!providersFound.has(provider)) unsupported.push(provider);
   // The trust picker stores each action ID separately from its displayed label.
@@ -173,6 +197,7 @@ const footerLabels = [
   'Confirm Sign Out', 'Confirm Uninstall', 'Collapse Shelf', 'Expand Shelf', 'Prev/Next Shelf',
   'New Project', 'Clear Search', 'Clear Filter', 'Create', 'Switch', 'Add', 'Remove',
   'Expand', 'Collapse', 'Add Link', 'Add File', 'Add Folder', 'Deselect', 'Cancel Project', 'Discard', 'Keep Editing',
+  'Open Editor', 'Clear', 'Add Credential', 'Replace Secret', 'Change Option', 'Confirm Delete', 'Field', 'Deleting...', 'Saving...',
   'preview', 'open in editor',
 ];
 

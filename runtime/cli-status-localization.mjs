@@ -1,6 +1,6 @@
 import { cliNoticeLiteralProfiles } from './cli-notice-localization.mjs';
 import { releaseNoteProfiles } from './cli-release-notes.mjs';
-import { authInstructionProfiles, relocateStatusLiteralGroup, resolvePanelStatusProfile, settingsStatusProfiles } from './cli-panel-status-profiles.mjs';
+import { authInstructionProfiles, relocateStatusLiteralGroup, relocateStatusLiteralLayouts, resolvePanelStatusProfile, settingsStatusProfiles } from './cli-panel-status-profiles.mjs';
 import { inspectTaskStatusWidths, resolveTaskStatusProfile } from './cli-task-status-profiles.mjs';
 import { toolStatusProfiles, transcriptStatusProfiles } from './cli-tool-status-profiles.mjs';
 import { modelLiteralProfiles } from './cli-model-literals.mjs';
@@ -55,15 +55,27 @@ const literalProfiles = [
     [0x2b8,0x2c0,0,1,'Thought for %.1fs',0x2d0], [0x2e8,0x2f0,0,1,'Thought'],
     [0x320,0x328,0,1,'Thought for %s',0x338], [0x350,0x358,0,1,'Thinking...'],
   ]},
-  {name:render + 'stepContent', size:12768, literals:[
-    [0x1060,0x1068,0,1,'Thought for %s, %s tokens',0x107c],
-    [0x10b0,0x10b8,0,1,'Thought for %s',0x10cc], [0x10dc,0x10d8,2,1,'Thought Process'],
+  {name:render + 'stepContent', resolve:relocateStatusLiteralLayouts, layouts:[
+    {literals:[
+      [0,8,0,1,'Thought for %s, %s tokens',28],
+      [76,84,0,1,'Thought for %s',104],
+      [116,112,0,1,'Thought Process'],
+    ]},
+    {literals:[
+      [0,8,0,1,'Thought for %s, %s tokens',28],
+      [80,88,0,1,'Thought for %s',108],
+      [124,120,2,1,'Thought Process'],
+    ]},
   ]},
   {name:render + 'buildFoldLine', size:2144, guards:[[0x72c,0x9a820021],[0x740,0x9a830040]], literals:[
     [0x5a4,0x5ac,0,1,'%d %s',0x5bc],
     [0x6bc,0x6c4,0,1,': %d failed',0x6d4],
     [0x730,0x724,2,1,'action',undefined,'cli-noun:'], [0x738,0x728,3,2,'actions',undefined,'cli-noun:'],
     [0x758,0x760,0,1,'%d more %s',0x770],
+  ]},
+  {name:render + 'summarizeActionTally', optional:true, size:1792, literals:[
+    [0x574,0x57c,0,1,'%d %s',0x58c],
+    [0x68c,0x694,0,1,': %d failed',0x6a4],
   ]},
   {name:render + 'formatExploreRun', size:3184, guards:[[0x570,0x9a841063],[0x588,0x9a841063]], literals:[
     [0x578,0x568,3,3,'Exploring'], [0x580,0x56c,4,4,'Explored'],
@@ -232,6 +244,12 @@ const literalProfiles = [
       [0xc24,0xc2c,1,2,"Requested Permission: "],
     ],
   },
+  {name:render + 'genericStepInfo', optional:true, resolve:relocateStatusLiteralLayouts,
+    layouts:[12, 20].map(call => ({
+      verifiedCalls:[[call,"runtime.concatstring2"]],
+      literals:[[0,8,1,2,"Requested Permission: "]],
+    })),
+  },
   {name:"google3/third_party/jetski/cli/model/model.taskStatus", resolve:resolveTaskStatusProfile,size:1088,
     verifiedCalls:[[0x8c,"google3/third_party/jetski/cli/render/render.StatusMarker"],[0x1ac,"runtime.concatstring2"],[0x26c,"runtime.concatstring2"]],
     literals:[
@@ -266,7 +284,17 @@ const literalProfiles = [
       [0xe0c,0xe14,3,4,"(no output)"],
     ],
   },
-  {name:"google3/third_party/oneharness/internal/tools/tools.cronToHumanReadable",size:880,
+  {name:"google3/third_party/oneharness/internal/tools/tools.cronToHumanReadable", optional:true, size:880,
+    literals:[
+      [0xe8,0xf0,0,1,"every minute"],
+      [0x180,0x188,0,1,"every %s minutes",0x198],
+      [0x1ec,0x1f4,0,1,"every hour"],
+      [0x220,0x228,0,1,"every hour at minute %s",0x238],
+      [0x2ac,0x2b4,0,1,"every %s hours",0x2c4],
+      [0x31c,0x324,0,1,"daily at %02d:%02d",0x334],
+    ],
+  },
+  {name:"google3/third_party/oneharness/internal/tasks/tasks.cronToHumanReadable", optional:true, size:880,
     literals:[
       [0xe8,0xf0,0,1,"every minute"],
       [0x180,0x188,0,1,"every %s minutes",0x198],
@@ -287,25 +315,50 @@ const literalProfiles = [
     ],
   },
   {name:"google3/third_party/oneharness/internal/tools/tools.(*ScheduleTool).startCron",size:1040,
+    resolve:(buffer, metadata, profile) => metadata.functions.has("google3/third_party/oneharness/internal/tasks/tasks.(*ScheduleTaskActor).startCron")
+      ? {...profile, size:undefined, literals:[], verifiedCalls:[]} : profile,
     verifiedCalls:[[0x48,"google3/third_party/oneharness/internal/tools/tools.cronRenderInfo"]],
     literals:[
       [0x3c,0x44,1,2,"Active"],
       [0x194,0x19c,0,1,"cron (%s)",0x1ac],
     ],
   },
-  {name:"google3/third_party/oneharness/internal/tools/tools.scheduleRenderInfo", formats:["> %s\n\n**Status**: %s"]},
-  {name:"google3/third_party/oneharness/internal/tools/tools.timerRenderInfo",size:144,
+  {name:"google3/third_party/oneharness/internal/tasks/tasks.(*ScheduleTaskActor).startCron", optional:true,
+    resolve:relocateStatusLiteralGroup,
+    verifiedCalls:[[0x20c,"google3/third_party/oneharness/internal/tasks/tasks.cronRenderInfo"]],
+    literals:[
+      [0x200,0x208,4,5,"Active"],
+      [0x268,0x270,0,1,"cron (%s)",0x280],
+    ],
+  },
+  {name:"google3/third_party/oneharness/internal/tools/tools.scheduleRenderInfo", optional:true, formats:["> %s\n\n**Status**: %s"]},
+  {name:"google3/third_party/oneharness/internal/tasks/tasks.scheduleRenderInfo", optional:true, formats:["> %s\n\n**Status**: %s"]},
+  {name:"google3/third_party/oneharness/internal/tools/tools.timerRenderInfo", optional:true, size:144,
     lengthAliases:[[0x60,5,0x44]],
     verifiedCalls:[[0x64,"google3/third_party/oneharness/internal/tools/tools.scheduleRenderInfo"]],
     literals:[
       [0x58,0x60,0,1,"Timed"],
     ],
   },
-  {name:"google3/third_party/oneharness/internal/tools/tools.cronRenderInfo",size:144,
+  {name:"google3/third_party/oneharness/internal/tasks/tasks.TimerRenderInfo", optional:true, size:144,
+    lengthAliases:[[0x58,5,0x38]],
+    verifiedCalls:[[0x5c,"google3/third_party/oneharness/internal/tasks/tasks.scheduleRenderInfo"]],
+    literals:[
+      [0x50,0x58,0,1,"Timed"],
+    ],
+  },
+  {name:"google3/third_party/oneharness/internal/tools/tools.cronRenderInfo", optional:true, size:144,
     lengthAliases:[[0x5c,7,0x4c]],
     verifiedCalls:[[0x60,"google3/third_party/oneharness/internal/tools/tools.scheduleRenderInfo"]],
     literals:[
       [0x54,0x5c,0,1,"Scheduled"],
+    ],
+  },
+  {name:"google3/third_party/oneharness/internal/tasks/tasks.cronRenderInfo", optional:true, size:144,
+    lengthAliases:[[0x58,7,0x44]],
+    verifiedCalls:[[0x5c,"google3/third_party/oneharness/internal/tasks/tasks.scheduleRenderInfo"]],
+    literals:[
+      [0x50,0x58,0,1,"Scheduled"],
     ],
   },
   {name:stateLabel, formats:["Creating workspaces... (%ds)"]},
@@ -340,11 +393,26 @@ const literalProfiles = [
     "Do you trust the contents of this project?\n\n",
     "%s requires permission to read, edit, and execute files here.\n\n",
   ]},
-  {name:'google3/third_party/jetski/cli/model/model.HelpModel.Update.func1', size:176, literals:[
-    [0x68,0x70,2,3,'Exited /help command'],
-  ]},
+  {name:'google3/third_party/jetski/cli/model/model.HelpModel.Update.func1',
+    resolve:relocateStatusLiteralLayouts, layouts:[[2,3],[6,7],[7,8]].map(([pr,lr]) => ({literals:[[0,8,pr,lr,'Exited /help command']]}))},
   {name:'google3/third_party/jetski/cli/model/model.StatusLineModel.renderHint', formats:["press %s again to exit"]},
-  {name:'google3/third_party/jetski/cli/messages/messages.ResumeHint', formats:["\nResume with -c (or command below):\nagy --conversation=%s\n"]},
+  {name:'google3/third_party/jetski/cli/messages/messages.ResumeHint',
+    resolve:(buffer, metadata, profile) => {
+      try {
+        relocateStatusLiteralGroup(buffer, metadata, {
+          name:profile.name,
+          literals:[[0,8,0,1,'\nResume with -c (or command below):\n%s --conversation=%s\n',24]],
+        });
+        return {...profile, formats:[
+          '\nResume with --remote-agent -c (or command below):\n%s --remote-agent --conversation=%s\n',
+          '\nResume with -c (or command below):\n%s --conversation=%s\n',
+        ]};
+      } catch (error) {
+        if (error instanceof CliCompatibilityError) return profile;
+        throw error;
+      }
+    },
+    formats:['\nResume with -c (or command below):\nagy --conversation=%s\n']},
   {name:"google3/third_party/jetski/cli/model/model.SettingsModel.renderTabBar", formats:["  (%s to cycle)"]},
   ...settingsStatusProfiles,
   {name:"google3/third_party/jetski/cli/model/model.SelectorModel.View", formats:["No models match %q"]},
@@ -366,7 +434,40 @@ const literalProfiles = [
     literals:[
       [0x0,0x8,0,1," (overridden by --disable_telemetry)"],
   ]},
-  {name:settingCallback + '37', resolve:resolveSettingCallback,
+  {name:settingCallback + '37', resolve:(buffer, metadata, profile) => {
+    const variants = [
+      profile,
+      {
+        ...profile,
+        verifiedCalls:[[0x294,"runtime.concatstring2"]],
+        literals:[
+          [0x14c,0x154,0,1,"Disabled for Business accounts. %s does not collect any of your prompts, content, or model responses, but will still collect general usage patterns.",0x164],
+          [0x1f0,0x1f8,0,1,"When toggled on, %s collects usage data to help Google enhance performance and features",0x208],
+          [0x280,0x288,3,4,". Note that this setting only controls CLI-level telemetry. It does not affect data logging, content retention, or privacy settings for your Gemini API key, which are governed by your GCP/API project settings."],
+        ],
+      },
+      {
+        ...profile,
+        verifiedCalls:[[0x27c,"runtime.concatstring2"],[0x3ac,"runtime.concatstring2"]],
+        literals:[
+          [0x14c,0x154,0,1,"Disabled for Business accounts. %s does not collect any of your prompts, content, or model responses, but will still collect general usage patterns.",0x164],
+          [0x20c,0x214,0,1,"%s does not collect any of your prompts, content, or model responses, but will still collect general usage patterns.",0x224],
+          [0x274,0x264,1,2,"Telemetry is turned off for your account. "],
+          [0x308,0x310,0,1,"When toggled on, %s collects usage data to help Google enhance performance and features",0x320],
+          [0x398,0x3a0,3,4,". Note that this setting only controls CLI-level telemetry. It does not affect data logging, content retention, or privacy settings for your Gemini API key, which are governed by your GCP/API project settings."],
+        ],
+      },
+    ];
+    let lastError;
+    for (const candidate of variants) {
+      try { return resolveSettingCallback(buffer, metadata, candidate); }
+      catch (error) {
+        if (!(error instanceof CliCompatibilityError)) throw error;
+        lastError = error;
+      }
+    }
+    throw lastError;
+  },
     verifiedCalls:[[0x2cc,"runtime.concatstring2"]],
     literals:[
       [0x168,0x170,0,1,"Disabled for Business accounts. %s does not collect any of your prompts, content, or model responses, but will still collect general usage patterns.",0x180],
@@ -377,7 +478,7 @@ const literalProfiles = [
   {name:"google3/third_party/jetski/cli/model/model.SuggestionModel.View", formats:["   ↑ %d more", "   ↓ %d more"]},
   {name:"google3/third_party/jetski/cli/model/model.ArgSuggestionModel.View", formats:["   ↑ %d more", "   ↓ %d more"]},
   {name:"google3/third_party/jetski/cli/model/model.AtSuggestionModel.View", formats:["   ↑ %d more", "   ↓ %d more"]},
-  {name:"google3/third_party/jetski/cli/model/model.LiveCodeSearchModel.View", formats:["+%d more"]},
+  {name:"google3/third_party/jetski/cli/model/model.LiveCodeSearchModel.View", optional:true, formats:["+%d more"]},
   {name:"google3/third_party/jetski/cli/model/model.(*DiffModel).viewFileList", formats:["  [%d-%d of %d files]"]},
   {name:"google3/third_party/jetski/cli/model/model.(*DiffModel).viewTurnFileList", formats:["  [%d-%d of %d rows]"]},
   {name:"google3/third_party/jetski/cli/model/model.(*DiffModel).commitTreeRange", formats:["[%d-%d of %d commits]"]},
@@ -392,15 +493,11 @@ const literalProfiles = [
     literals:[
       [0xa8,0xb0,2,3,"Related: /artifact · /skill · /rewind"],
   ]},
-  {name:"google3/third_party/jetski/cli/model/model.ContextModel.scrollableBody", size:5280,
-    verifiedCalls:[[0xdec,"google3/third_party/jetski/cli/model/model.ContextModel.renderFileSection"],[0xf6c,"google3/third_party/jetski/cli/model/model.ContextModel.renderFileSection"],[0x10ec,"google3/third_party/jetski/cli/model/model.ContextModel.renderFileSection"],[0x1270,"google3/third_party/jetski/cli/model/model.ContextModel.renderFileSection"]],
-    literals:[
-      [0xdd4,0xddc,6,7,"Knowledge files"],
-      [0xf54,0xf5c,6,7,"Artifact files"],
-      [0x10d4,0x10dc,6,7,"Skill files"],
-      [0x1258,0x1260,6,7,"System files"],
-      [0x1264,0x126c,8,9,"auto-loaded"],
-  ]},
+  {name:"google3/third_party/jetski/cli/model/model.ContextModel.scrollableBody", resolve:relocateStatusLiteralLayouts,
+    layouts:[
+      contextFileLayout(undefined, [0, 0x1b4, 0x368, 0x528]),
+      contextFileLayout(undefined, [0, 0x180, 0x300, 0x484]),
+    ]},
   {name:"google3/third_party/jetski/cli/model/model.ContextModel.renderGrid", size:2832,
     verifiedCalls:[[0xa30,"google3/third_party/golang/charm_land/lipgloss/v/v2/lipgloss.Style.Render"]],
     literals:[
@@ -441,23 +538,12 @@ const literalProfiles = [
   {name:"google3/third_party/jetski/cli/model/model.ContextModel.renderFileSection", formats:[" └ %s: %s tokens"]},
   {name:"google3/third_party/jetski/cli/model/model.ContextModel.renderStats.func1", formats:["%s %s: %s tokens (%.1f%%)\n"]},
   {name:"google3/third_party/jetski/cli/model/model.AgentsModel.Update.func1",
-    resolve:relocateStatusLiteralGroup, literals:[[0,8,2,3,"Exited /agents command"]]},
-  {name:"google3/third_party/jetski/cli/model/model.ArtifactViewModel.Update.func4", size:160,
-    literals:[
-      [0x60,0x68,2,3,"Exited /artifact command"],
-  ]},
-  {name:"google3/third_party/jetski/cli/model/model.ArtifactViewModel.Update.func3", size:160,
-    literals:[
-      [0x60,0x68,2,3,"Exited /artifact command"],
-  ]},
-  {name:"google3/third_party/jetski/cli/model/model.ArtifactViewModel.Update.func2", size:160,
-    literals:[
-      [0x60,0x68,2,3,"Exited /artifact command"],
-  ]},
-  {name:"google3/third_party/jetski/cli/model/model.CreditsModel.Update.func1", size:160,
-    literals:[
-      [0x60,0x68,2,3,"Exited /credits command"],
-  ]},
+    resolve:relocateStatusLiteralLayouts, layouts:[[2,3],[6,7],[7,8]].map(([pr,lr]) => ({literals:[[0,8,pr,lr,"Exited /agents command"]]}))},
+  ...['ArtifactViewModel.Update.func4','ArtifactViewModel.Update.func3','ArtifactViewModel.Update.func2']
+    .map(method => ({name:'google3/third_party/jetski/cli/model/model.' + method,
+      resolve:relocateStatusLiteralLayouts, layouts:[[2,3],[6,7],[7,8]].map(([pr,lr]) => ({literals:[[0,8,pr,lr,"Exited /artifact command"]]}))})),
+  {name:"google3/third_party/jetski/cli/model/model.CreditsModel.Update.func1",
+    resolve:relocateStatusLiteralLayouts, layouts:[[2,3],[6,7],[7,8]].map(([pr,lr]) => ({literals:[[0,8,pr,lr,"Exited /credits command"]]}))},
   {name:"google3/third_party/jetski/cli/model/model.(*DiffModel).diffDismissCmd.func1", size:160,
     literals:[
       [0x34,0x3c,3,4,"Exited /diff command"],
@@ -466,26 +552,18 @@ const literalProfiles = [
     literals:[
       [0x28,0x30,3,4,"Exited /diff command"],
   ]},
-  {name:"google3/third_party/jetski/cli/model/model.EffortSelectorModel.Update.func1", size:160,
-    literals:[
-      [0x60,0x68,2,3,"Exited /effort command"],
-  ]},
-  {name:"google3/third_party/jetski/cli/model/model.HooksModel.updateTypeList.func1", size:112,
-    literals:[
-      [0x2c,0x34,3,4,"Exited /hooks command"],
-  ]},
-  {name:"google3/third_party/jetski/cli/model/model.SelectorModel.Update.func1", optional:true, size:160,
-    literals:[
-      [0x60,0x68,2,3,"Exited /model command"],
-  ]},
-  {name:"google3/third_party/jetski/cli/model/model.SkillsModel.updateList.func1", size:160,
-    literals:[
-      [0x60,0x68,2,3,"Exited /skills command"],
-  ]},
-  {name:"google3/third_party/jetski/cli/model/model.TasksModel.updateList.func1", size:160,
-    literals:[
-      [0x60,0x68,2,3,"Exited /tasks command"],
-  ]},
+  {name:"google3/third_party/jetski/cli/model/model.EffortSelectorModel.Update.func1",
+    resolve:relocateStatusLiteralLayouts, layouts:[[2,3],[6,7],[7,8]].map(([pr,lr]) => ({literals:[[0,8,pr,lr,"Exited /effort command"]]}))},
+  {name:"google3/third_party/jetski/cli/model/model.HooksModel.updateTypeList.func1",
+    resolve:relocateStatusLiteralLayouts, layouts:[[2,3],[3,4],[6,7],[7,8]].map(([pr,lr]) => ({literals:[[0,8,pr,lr,"Exited /hooks command"]]}))},
+  {name:"google3/third_party/jetski/cli/model/model.HooksModel.update.func1", optional:true,
+    resolve:relocateStatusLiteralLayouts, layouts:[[2,3],[3,4],[6,7],[7,8]].map(([pr,lr]) => ({literals:[[0,8,pr,lr,"Exited /hooks command"]]}))},
+  {name:"google3/third_party/jetski/cli/model/model.SelectorModel.Update.func1", optional:true,
+    resolve:relocateStatusLiteralLayouts, layouts:[[2,3],[6,7],[7,8]].map(([pr,lr]) => ({literals:[[0,8,pr,lr,"Exited /model command"]]}))},
+  {name:"google3/third_party/jetski/cli/model/model.SkillsModel.updateList.func1",
+    resolve:relocateStatusLiteralLayouts, layouts:[[2,3],[6,7],[7,8]].map(([pr,lr]) => ({literals:[[0,8,pr,lr,"Exited /skills command"]]}))},
+  {name:"google3/third_party/jetski/cli/model/model.TasksModel.updateList.func1",
+    resolve:relocateStatusLiteralLayouts, layouts:[[2,3],[6,7],[7,8]].map(([pr,lr]) => ({literals:[[0,8,pr,lr,"Exited /tasks command"]]}))},
   // X2 also supplies the fallback command-name length before CSEL. Keep its
   // seven-byte prefix while translating the display-only suffix separately.
   {name:'google3/third_party/jetski/cli/model/model.SettingsModel.exitCmd.func1', size:224,
@@ -497,10 +575,20 @@ const literalProfiles = [
       [0x9c,0xa4,2,3,'└ Models & Quota'],
       [0x2b4,0x294,1,2,'  Account: '],
   ]},
-  {name:'google3/third_party/jetski/cli/model/model.UsageModel.scrollableContent', size:2560, literals:[
-    [0x49c,0x4a4,3,4,'Loading quota summary...'],
+  {name:'google3/third_party/jetski/cli/model/model.UsageModel.scrollableContent', resolve:relocateStatusLiteralGroup, literals:[
+    [0,8,3,4,'Loading quota summary...'],
   ]},
-  {name:'google3/third_party/jetski/cli/model/model.UsageModel.renderPlanSection', size:1856, literals:[
+  {name:'google3/third_party/jetski/cli/model/model.UsageModel.renderPlanSection', size:1856,
+    resolve:(buffer, metadata, profile) => {
+      const standalone = 'google3/third_party/jetski/cli/model/model.renderPlanSection';
+      if (metadata.functions.has(standalone)) {
+        return relocateStatusLiteralGroup(buffer, metadata, {
+          name:standalone,
+          literals:[[0x158,0x150,3,2,'Upgrade your plan'], [0x29c,0x2a4,4,5,'PLAN']],
+        });
+      }
+      return profile;
+    }, literals:[
     [0xc8,0xd0,4,5,'PLAN'],
     [0x24c,0x254,0,1,'  Your Plan: %s\n',0x264],
     [0x5a4,0x588,1,2,'  Upgrade at: '],
@@ -508,6 +596,8 @@ const literalProfiles = [
   {name:'google3/third_party/jetski/cli/model/model.UsageModel.renderQuotaGroup', formats:["Disabled: %s"]},
   {name:'google3/third_party/jetski/cli/model/model.UsageModel.renderCreditsSection', formats:["  AI Credit Overages: %s\n", "  Available AI Credits: %s\n"]},
   ...cliQuotaResetLiteralProfiles,
+  {name:'google3/third_party/jetski/cli/model/model.refreshStatus', optional:true, resolve:relocateStatusLiteralGroup,
+    verifiedCalls:[[8,'runtime.concatstring2']], literals:[[0,-16,1,2,'Refreshes in ']]},
   {name:'google3/third_party/jetski/cli/model/model.quotaStatus', size:272,
     verifiedCalls:[[0xbc,'runtime.concatstring2']], literals:[
       [0x68,0x70,0,1,'Quota exhausted'],
@@ -575,11 +665,12 @@ function usageMethod(metadata, method) {
 
 function contextFileLayout(size, offsets) {
   const [knowledge, artifacts, skills, system] = offsets;
+  const section = 'google3/third_party/jetski/cli/model/model.ContextModel.renderFileSection';
   return {size, literals:[
     ...[[knowledge,'Knowledge files'],[artifacts,'Artifact files'],[skills,'Skill files'],[system,'System files']]
       .map(([offset,text]) => [offset,offset + 8,6,7,text]),
     [system + 12,system + 20,8,9,'auto-loaded'],
-  ], verifiedCalls:offsets.map(offset => [offset + 24,contextSection])};
+  ], verifiedCalls:offsets.map(offset => [offset + 24,section])};
 }
 
 function expandedContextStatsLayout(delta) {
@@ -594,7 +685,7 @@ function expandedContextStatsLayout(delta) {
     [0x14f0,0x14f8,0,1,'%s Checkpoint buffer: %s tokens (not counted in usage)\n',0x150c],
     [0xfb8,0xfac,5,5,'Legacy workflows'],[0xfc0,0xfb0,7,7,'Workflows'],
   ];
-  return {size:delta === 16 ? 5904 : 5888, guards:[[0xfb4 + delta,0x9a8710a3],[0xfc8 + delta,0x9a8710a2]], literals:[
+  return {size:delta >= 16 ? 5904 : 5888, guards:[[0xfb4 + delta,0x9a8710a3],[0xfc8 + delta,0x9a8710a2]], literals:[
     [0x16c,0x174,0,1,'%s · %s/%s tokens (%.1f%%)\n',0x188],
     [0x304,0x30c,0,1,'%s · %s/Unknown tokens\n',0x320],
     ...scopedLiterals.map(([pointer,length,pr,lr,text,call]) =>
@@ -602,12 +693,24 @@ function expandedContextStatsLayout(delta) {
   ]};
 }
 
+const settingCallbackCache = new WeakMap();
+
+function settingCallbackNames(metadata) {
+  const cached = settingCallbackCache.get(metadata);
+  if (cached) return cached;
+  const names = [];
+  for (const name of metadata.functions.keys()) {
+    if (name.startsWith(settingCallback) && /^\d+$/.test(name.slice(settingCallback.length))) names.push(name);
+  }
+  settingCallbackCache.set(metadata, names);
+  return names;
+}
+
 // The Go compiler numbers the setting callbacks by declaration order. Find
 // each exact display expression within that family when new rows are inserted.
 function resolveSettingCallback(buffer, metadata, profile) {
   const candidates = [];
-  for (const name of metadata.functions.keys()) {
-    if (!name.startsWith(settingCallback) || !/^\d+$/.test(name.slice(settingCallback.length))) continue;
+  for (const name of settingCallbackNames(metadata)) {
     try { candidates.push(relocateStatusLiteralGroup(buffer, metadata, {...profile,name})); }
     catch (error) { if (!(error instanceof CliCompatibilityError)) throw error; }
   }
@@ -618,38 +721,97 @@ function resolveSettingCallback(buffer, metadata, profile) {
 // The new settings and context renderers use larger Go structs, moving their
 // display operands. Each layout still checks the literal and its consumer.
 const updatedStatusLayouts = new Map([
-  [render + 'formatExploreRun', {size:3216, literals:[
-    [0x58c,0x57c,3,3,"Exploring"],
-    [0x594,0x580,4,4,"Explored"],
-    [0x6e4,0x6c4,7,7,"1 search"],
-    [0x7b4,0x7bc,0,1,"%d searches",0x7cc],
-    [0x944,0x924,10,10,"1 resource"],
-    [0xa10,0xa18,0,1,"%d resources",0xa28],
-  ], guards:[[0x584,0x9a841063],[0x59c,0x9a841063]]}],
-  [render + 'formatEditRun', {size:2368, literals:[
-    [0x388,0x37c,2,2,"Generating"],
-    [0x390,0x380,3,3,"Generated"],
-    [0x3a8,0x3a4,3,2,"1 image"],
-    [0x3dc,0x3e4,0,1,"%d images",0x3f4],
-    [0x688,0x67c,5,4,"Editing"],
-    [0x690,0x680,6,5,"Edited"],
-    [0x6bc,0x6ac,8,7,"generating"],
-    [0x6c4,0x6b0,9,8,"generated"],
-    [0x6e0,0x6dc,9,6,"1 image"],
-    [0x714,0x71c,0,1,"%d images",0x72c],
-  ], guards:[[0x384,0x9a831041],[0x398,0x9a831040],[0x684,0x9a851084],[0x698,0x9a8610a5],[0x6b4,0x9a8810e7],[0x6cc,0x9a891108]]}],
-  [render + 'formatSubagentRun', {size:1504, literals:[
-    [0x170,0x160,2,1,"Messaging"],
-    [0x178,0x164,3,2,"Messaged"],
-    [0x1c4,0x1cc,0,1,"%d %s",0x1dc,"cli-subagent-count:"],
-    [0x218,0x220,0,1,"%d %ss",0x230,"cli-subagent-count:"],
-    [0x300,0x2f0,2,1,"Spawning"],
-    [0x308,0x2f4,3,2,"Spawned"],
-    [0x354,0x35c,0,1,"%d %s",0x36c,"cli-subagent-count:"],
-    [0x3a8,0x3b0,0,1,"%d %ss",0x3c0,"cli-subagent-count:"],
-    [0x470,0x478,0,1,"%d %s",0x488,"cli-message-count:"],
-    [0x4c0,0x4c8,0,1,"%d %ss",0x4d8,"cli-message-count:"],
-  ], guards:[[0x168,0x9a821021],[0x180,0x9a831042],[0x2f8,0x9a821021],[0x310,0x9a831042]], countNouns:[[0x1b8,2,"subagent",0x1c4,0x1dc],[0x20c,2,"subagent",0x218,0x230],[0x348,2,"subagent",0x354,0x36c],[0x39c,2,"subagent",0x3a8,0x3c0],[0x464,2,"message",0x470,0x488],[0x4b4,2,"message",0x4c0,0x4d8]]}],
+  [render + 'formatFileTargets', {size:336, literals:[
+    [0xb0,0xb8,0,1,'1 file'], [0xe4,0xec,0,1,'%d files',0xfc],
+  ]}],
+  [render + 'formatExploreRun', [
+    {size:3216, literals:[
+      [0x58c,0x57c,3,3,"Exploring"],
+      [0x594,0x580,4,4,"Explored"],
+      [0x6e4,0x6c4,7,7,"1 search"],
+      [0x7b4,0x7bc,0,1,"%d searches",0x7cc],
+      [0x944,0x924,10,10,"1 resource"],
+      [0xa10,0xa18,0,1,"%d resources",0xa28],
+    ], guards:[[0x584,0x9a841063],[0x59c,0x9a841063]]},
+    {size:3232, literals:[
+      [0x59c,0x58c,3,3,"Exploring"],
+      [0x5a4,0x590,4,4,"Explored"],
+      [0x6f4,0x6d4,7,7,"1 search"],
+      [0x7c4,0x7cc,0,1,"%d searches",0x7dc],
+      [0x954,0x934,10,10,"1 resource"],
+      [0xa20,0xa28,0,1,"%d resources",0xa38],
+    ], guards:[[0x594,0x9a841063],[0x5ac,0x9a841063]]},
+    {size:3248, literals:[
+      [0x5b4,0x5a4,3,3,"Exploring"],
+      [0x5bc,0x5a8,4,4,"Explored"],
+      [0x70c,0x6ec,7,7,"1 search"],
+      [0x7dc,0x7e4,0,1,"%d searches",0x7f4],
+      [0x96c,0x94c,10,10,"1 resource"],
+      [0xa38,0xa40,0,1,"%d resources",0xa50],
+    ], guards:[[0x5ac,0x9a841063],[0x5c4,0x9a841063]]},
+  ]],
+  [render + 'summarizeActionTally', [
+    {size:1808, literals:[
+      [0x584,0x58c,0,1,'%d %s',0x59c],
+      [0x69c,0x6a4,0,1,': %d failed',0x6b4],
+    ]},
+    {size:1904, literals:[
+      [0x5e4,0x5ec,0,1,'%d %s',0x5fc],
+      [0x6fc,0x704,0,1,': %d failed',0x714],
+    ]},
+  ]],
+  [render + 'formatEditRun', [
+    {size:2368, literals:[
+      [0x388,0x37c,2,2,"Generating"],
+      [0x390,0x380,3,3,"Generated"],
+      [0x3a8,0x3a4,3,2,"1 image"],
+      [0x3dc,0x3e4,0,1,"%d images",0x3f4],
+      [0x688,0x67c,5,4,"Editing"],
+      [0x690,0x680,6,5,"Edited"],
+      [0x6bc,0x6ac,8,7,"generating"],
+      [0x6c4,0x6b0,9,8,"generated"],
+      [0x6e0,0x6dc,9,6,"1 image"],
+      [0x714,0x71c,0,1,"%d images",0x72c],
+    ], guards:[[0x384,0x9a831041],[0x398,0x9a831040],[0x684,0x9a851084],[0x698,0x9a8610a5],[0x6b4,0x9a8810e7],[0x6cc,0x9a891108]]},
+    {size:2368, literals:[
+      [0x390,0x384,2,2,"Generating"],
+      [0x398,0x388,3,3,"Generated"],
+      [0x3b0,0x3ac,3,2,"1 image"],
+      [0x3e4,0x3ec,0,1,"%d images",0x3fc],
+      [0x690,0x684,5,4,"Editing"],
+      [0x698,0x688,6,5,"Edited"],
+      [0x6c4,0x6b4,8,7,"generating"],
+      [0x6cc,0x6b8,9,8,"generated"],
+      [0x6e8,0x6e4,9,6,"1 image"],
+      [0x71c,0x724,0,1,"%d images",0x734],
+    ], guards:[[0x38c,0x9a831041],[0x3a0,0x9a831040],[0x68c,0x9a851084],[0x6a0,0x9a8610a5],[0x6bc,0x9a8810e7],[0x6d4,0x9a891108]]},
+  ]],
+  [render + 'formatSubagentRun', [
+    {size:1504, literals:[
+      [0x170,0x160,2,1,"Messaging"],
+      [0x178,0x164,3,2,"Messaged"],
+      [0x1c4,0x1cc,0,1,"%d %s",0x1dc,"cli-subagent-count:"],
+      [0x218,0x220,0,1,"%d %ss",0x230,"cli-subagent-count:"],
+      [0x300,0x2f0,2,1,"Spawning"],
+      [0x308,0x2f4,3,2,"Spawned"],
+      [0x354,0x35c,0,1,"%d %s",0x36c,"cli-subagent-count:"],
+      [0x3a8,0x3b0,0,1,"%d %ss",0x3c0,"cli-subagent-count:"],
+      [0x470,0x478,0,1,"%d %s",0x488,"cli-message-count:"],
+      [0x4c0,0x4c8,0,1,"%d %ss",0x4d8,"cli-message-count:"],
+    ], guards:[[0x168,0x9a821021],[0x180,0x9a831042],[0x2f8,0x9a821021],[0x310,0x9a831042]], countNouns:[[0x1b8,2,"subagent",0x1c4,0x1dc],[0x20c,2,"subagent",0x218,0x230],[0x348,2,"subagent",0x354,0x36c],[0x39c,2,"subagent",0x3a8,0x3c0],[0x464,2,"message",0x470,0x488],[0x4b4,2,"message",0x4c0,0x4d8]]},
+    {size:1488, matchLast:true, literals:[
+      [0x158,0x148,3,2,"Messaging"],
+      [0x160,0x14c,4,3,"Messaged"],
+      [0x1ac,0x1b4,0,1,"%d %s",0x1c4,"cli-subagent-count:"],
+      [0x200,0x208,0,1,"%d %ss",0x218,"cli-subagent-count:"],
+      [0x2dc,0x2cc,3,2,"Spawning"],
+      [0x2e4,0x2d0,4,3,"Spawned"],
+      [0x330,0x338,0,1,"%d %s",0x348,"cli-subagent-count:"],
+      [0x384,0x38c,0,1,"%d %ss",0x39c,"cli-subagent-count:"],
+      [0x450,0x458,0,1,"%d %s",0x468,"cli-message-count:"],
+      [0x4a4,0x4ac,0,1,"%d %ss",0x4bc,"cli-message-count:"],
+    ], guards:[[0x150,0x9a831042],[0x168,0x9a841063],[0x2d4,0x9a831042],[0x2ec,0x9a841063]], countNouns:[[0x1a0,2,"subagent",0x1ac,0x1c4],[0x1f4,2,"subagent",0x200,0x218],[0x324,2,"subagent",0x330,0x348],[0x378,2,"subagent",0x384,0x39c],[0x444,2,"message",0x450,0x468],[0x498,2,"message",0x4a4,0x4bc]]},
+  ]],
   [render + 'formatQuestionRun', {size:832, literals:[
     [0x5c,0x4c,7,6,"Asking"],
     [0x64,0x50,8,7,"Asked"],
@@ -674,20 +836,127 @@ const updatedStatusLayouts = new Map([
     [0x174,0x170,2,1,"1 page"],
     [0x198,0x1a0,0,1,"%d pages",0x1b0],
   ], guards:[[0x54,0x9a8710c6],[0x6c,0x9a8810e0]]}],
-  [render + 'formatWorkflowRun', {size:1168, matchLast:true, literals:[
-    [0x98,0x8c,4,3,"Running"],
-    [0xa0,0x90,5,4,"Ran"],
-    [0x254,0x250,1,0,"Running"],
-    [0x384,0x38c,0,1,"%s %d workflows",0x39c],
-  ], guards:[[0x94,0x9a841063],[0xa8,0x9a851080]]}],
-  [render + 'stepContent', [[12528,0xf98],[12672,0xfd4]].map(([size,start]) => ({size,literals:[
-    [start,start+8,0,1,"Thought for %s, %s tokens",start+28],
-    [start+76,start+84,0,1,"Thought for %s",start+104],
-    [start+116,start+112,0,1,"Thought Process"],
-  ]}))],
+  [render + 'formatWorkflowRun', [
+    {size:1168, matchLast:true, literals:[
+      [0x98,0x8c,4,3,"Running"],
+      [0xa0,0x90,5,4,"Ran"],
+      [0x254,0x250,1,0,"Running"],
+      [0x384,0x38c,0,1,"%s %d workflows",0x39c],
+    ], guards:[[0x94,0x9a841063],[0xa8,0x9a851080]]},
+    {size:1712, literals:[
+      [0x98,0x8c,4,3,"Running"],
+      [0xa0,0x90,5,4,"Ran"],
+      [0x1a8,0x19c,3,2,"Running workflow"],
+      [0x1b0,0x1a0,4,3,"Ran workflow"],
+      [0x354,0x350,1,0,"Running"],
+      [0x5a0,0x5a8,0,1,"%s %d workflows",0x5b8],
+    ], guards:[[0x94,0x9a841063],[0xa8,0x9a851080],[0x1a4,0x9a831042],[0x1b8,0x9a841063]]},
+    {size:1664, literals:[
+      [0x78,0x6c,5,4,"Running"],
+      [0x80,0x70,6,5,"Ran"],
+      [0x180,0x170,2,2,"Running workflow"],
+      [0x188,0x174,3,3,"Ran workflow"],
+      [0x30c,0x308,2,1,"Running"],
+      [0x574,0x57c,0,1,"%s %d workflows",0x58c],
+    ], guards:[[0x74,0x9a851084],[0x88,0x9a8610a0],[0x178,0x9a831042],[0x190,0x9a831042]]},
+  ]],
+  [render + 'formatTaskSubActions', [
+    {size:2336,
+      guards:[[0x3cc,0x9a8710c6],[0x3e0,0x9a8810e7],[0x3f4,0x9a8a1129],[0x3f8,0x9a8610e6],[0x418,0x9a841060],[0x424,0x9a841063],[0x578,0x9a841060],[0x584,0x9a841063],[0x6a0,0x9a841060],[0x6ac,0x9a841063]],
+      caseGroups:[
+        [0x428,0x36000286,0x478,"killing","killed"],
+        [0x588,0x36000286,0x5d8,"sending input to","sent input to"],
+        [0x6b0,0x36000286,0x700,"checking","checked"],
+      ],
+      literals:[
+        [0x3bc,0x3f0,6,10,"Listed tasks"],
+        [0x3c4,0x3f0,7,10,"listed tasks"],
+        [0x3d0,0x3ec,7,9,"Listing tasks"],
+        [0x3d8,0x3ec,8,9,"listing tasks"],
+        [0x408,0x41c,3,3,"killing"],
+        [0x410,0x420,4,4,"killed"],
+        [0x4a0,0x4a8,0,1,"%s 1 task",0x4b8],
+        [0x4fc,0x504,0,1,"%s %d tasks",0x514],
+        [0x568,0x57c,3,3,"sending input to"],
+        [0x570,0x580,4,4,"sent input to"],
+        [0x600,0x608,0,1,"%s 1 task",0x618],
+        [0x65c,0x664,0,1,"%s %d tasks",0x674],
+        [0x690,0x6a4,3,3,"checking"],
+        [0x698,0x6a8,4,4,"checked"],
+        [0x728,0x730,0,1,"%s 1 task",0x740],
+        [0x784,0x78c,0,1,"%s %d tasks",0x79c],
+      ],
+    },
+    {size:2352,
+      guards:[[0x3d4,0x9a8710c6],[0x3e8,0x9a8810e7],[0x3fc,0x9a8a1129],[0x400,0x9a8610e6],[0x420,0x9a841060],[0x42c,0x9a841063],[0x580,0x9a841060],[0x58c,0x9a841063],[0x6a8,0x9a841060],[0x6b4,0x9a841063]],
+      caseGroups:[
+        [0x430,0x36000286,0x480,"killing","killed"],
+        [0x590,0x36000286,0x5e0,"sending input to","sent input to"],
+        [0x6b8,0x36000286,0x708,"checking","checked"],
+      ],
+      literals:[
+        [0x3c4,0x3f8,6,10,"Listed tasks"],
+        [0x3cc,0x3f8,7,10,"listed tasks"],
+        [0x3d8,0x3f4,7,9,"Listing tasks"],
+        [0x3e0,0x3f4,8,9,"listing tasks"],
+        [0x410,0x424,3,3,"killing"],
+        [0x418,0x428,4,4,"killed"],
+        [0x4a8,0x4b0,0,1,"%s 1 task",0x4c0],
+        [0x504,0x50c,0,1,"%s %d tasks",0x51c],
+        [0x570,0x584,3,3,"sending input to"],
+        [0x578,0x588,4,4,"sent input to"],
+        [0x608,0x610,0,1,"%s 1 task",0x620],
+        [0x664,0x66c,0,1,"%s %d tasks",0x67c],
+        [0x698,0x6ac,3,3,"checking"],
+        [0x6a0,0x6b0,4,4,"checked"],
+        [0x730,0x738,0,1,"%s 1 task",0x748],
+        [0x78c,0x794,0,1,"%s %d tasks",0x7a4],
+      ],
+    },
+  ]],
+  ['google3/third_party/oneharness/internal/tools/tools.(*ScheduleTool).startCron', {size:1024,
+    verifiedCalls:[[0x48,'google3/third_party/oneharness/internal/tools/tools.cronRenderInfo']],
+    literals:[
+      [0x3c,0x44,1,2,'Active'],
+      [0x190,0x198,0,1,'cron (%s)',0x1a8],
+    ],
+  }],
+  [model + '(*PromptModel).interruptedLine', {size:288,
+    verifiedCalls:[[0x30,'google3/third_party/jetski/cli/model/model.isCompactCancelled']],
+    literals:[
+      [0xc4,0xcc,0,1,'  ⎿  Interrupted · What should %s do instead?',0xdc],
+      [0xec,0xf4,0,1,'  ⎿  Compaction cancelled. Conversation was not compacted.'],
+    ],
+  }],
+  [model + 'HelpModel.renderGeneralTab', [
+    {size:3904, literals:[
+      [0xc8,0xd0,3,4,' understands your codebase, makes edits with your permission,\nand executes commands — right from your terminal.'],
+      [0x19c,0x1a4,0,1,'Version %s',0x1b4], [0x8dc,0x8e4,0,1,'Workspace:      %s',0x8f4],
+      [0xa14,0xa1c,0,1,'Project Config: %s',0xa2c], [0xba4,0xbac,0,1,'Log File:       %s',0xbbc],
+      [0xc88,0xc90,0,1,'Conversation:   %s',0xca0], [0xda8,0xdb0,0,1,'Trajectory:     %s',0xdc0],
+    ]},
+    {size:4272, literals:[
+      [0xc8,0xd0,3,4,' understands your codebase, makes edits with your permission,\nand executes commands — right from your terminal.'],
+      [0x188,0x190,0,1,'Version %s',0x1a0], [0xb30,0xb38,0,1,'Workspace:      %s',0xb48],
+      [0xc60,0xc68,0,1,'Project Config: %s',0xc78], [0xd38,0xd40,0,1,'Log File:       %s',0xd50],
+      [0xe18,0xe20,0,1,'Conversation:   %s',0xe30], [0xf34,0xf3c,0,1,'Trajectory:     %s',0xf4c],
+    ]},
+  ]],
+  [model + 'quotaStatus', {size:192, verifiedCalls:[], literals:[
+    [0x40,0x48,0,1,'Quota exhausted'],
+    [0x78,0x80,0,1,'Quota available'],
+  ]}],
   [render + 'RenderRecitations', {size:2336, guards:[[0x518,0x9a831041],[0x52c,0x9a831040]], literals:[
     [0x51c,0x510,2,2,'ctrl+o to collapse'], [0x524,0x514,3,3,'ctrl+o to expand'],
   ]}],
+  [model + 'SettingsModel.exitCmd.func1', [
+    {size:288, sharedLengths:[0x34], verifiedCalls:[[0x68,'runtime.concatstring3']], literals:[
+      [0x54,0x34,1,2,'Exited '], [0x5c,0x64,5,6,' command'],
+    ]},
+    {size:240, sharedLengths:[0x30], verifiedCalls:[[0x64,'runtime.concatstring3']], literals:[
+      [0x50,0x30,1,2,'Exited '], [0x58,0x60,5,6,' command'],
+    ]},
+  ]],
   [model + 'UsageModel.header', {size:912, literals:[
     [0x5c,0x64,2,3,"└ Models & Quota"],
     [0x268,0x24c,1,2,"  Account: "],
@@ -695,46 +964,86 @@ const updatedStatusLayouts = new Map([
   [usagePointerReceiver + 'header',{size:896, literals:[
     [0x48,0x50,1,2,'└ Models & Quota'],[0x258,0x23c,1,2,'  Account: '],
   ], verifiedCalls:[[0x260,'runtime.concatstring3']]}],
-  [usagePointerReceiver + 'scrollableContent',[[3072,0x5f8],[3104,0x608]].map(([size,start]) =>
-    ({size,literals:[[start,start+8,3,4,'Loading quota summary...']]}))],
   [usagePointerReceiver + 'renderPlanSection',{size:1888,literals:[
     [0xc8,0xd0,4,5,'PLAN'],[0x24c,0x254,0,1,'  Your Plan: %s\n',0x264],
     [0x5a4,0x588,1,2,'  Upgrade at: '],
   ],verifiedCalls:[[0x5ac,'runtime.concatstring3']]}],
-  [render + 'formatCommandRun', {size:5712, guards:[
-    [0x2b0,0x9a8c114a],[0x2c8,0x9a8d118c],[0x430,0x9a831042],
-    [0x448,0x9a841063],[0x474,0x9a8e11ad],[0x488,0x9a8f11ce],
-  ], literals:[
-    [0x2b8,0x2a8,12,10,'Running'], [0x2c0,0x2ac,13,12,'Ran'],
-    [0x2dc,0x2d8,0,1,'1 command'], [0x308,0x310,0,1,'%d commands',0x320],
-    [0x438,0x428,3,2,'Running'], [0x440,0x42c,4,3,'Ran'],
-    [0x478,0x46c,14,13,'Running'], [0x480,0x470,15,14,'Ran'],
-    [0xe8c,0xe94,0,1,'%d failed',0xea4], [0xf58,0xf60,0,1,'%s %d commands',0xf70],
-  ]}],
-  [render + 'buildFoldLine', {size:2128, guards:[[0x728,0x9a820021],[0x73c,0x9a830040]], literals:[
-    [0x5a0,0x5a8,0,1,'%d %s',0x5b8], [0x6b8,0x6c0,0,1,': %d failed',0x6d0],
-    [0x72c,0x720,2,1,'action',undefined,'cli-noun:'], [0x734,0x724,3,2,'actions',undefined,'cli-noun:'],
-    [0x754,0x75c,0,1,'%d more %s',0x76c],
-  ]}],
+  [render + 'formatCommandRun', [
+    {size:5712, guards:[
+      [0x2b0,0x9a8c114a],[0x2c8,0x9a8d118c],[0x430,0x9a831042],
+      [0x448,0x9a841063],[0x474,0x9a8e11ad],[0x488,0x9a8f11ce],
+    ], literals:[
+      [0x2b8,0x2a8,12,10,'Running'], [0x2c0,0x2ac,13,12,'Ran'],
+      [0x2dc,0x2d8,0,1,'1 command'], [0x308,0x310,0,1,'%d commands',0x320],
+      [0x438,0x428,3,2,'Running'], [0x440,0x42c,4,3,'Ran'],
+      [0x478,0x46c,14,13,'Running'], [0x480,0x470,15,14,'Ran'],
+      [0xe8c,0xe94,0,1,'%d failed',0xea4], [0xf58,0xf60,0,1,'%s %d commands',0xf70],
+    ]},
+    {size:5680, guards:[
+      [0x2b0,0x9a8c114a],[0x2c8,0x9a8d118c],[0x430,0x9a831042],
+      [0x448,0x9a841063],[0x474,0x9a8e11ad],[0x488,0x9a8f11ce],
+    ], literals:[
+      [0x2b8,0x2a8,12,10,'Running'], [0x2c0,0x2ac,13,12,'Ran'],
+      [0x2dc,0x2d8,0,1,'1 command'], [0x308,0x310,0,1,'%d commands',0x320],
+      [0x438,0x428,3,2,'Running'], [0x440,0x42c,4,3,'Ran'],
+      [0x478,0x46c,14,13,'Running'], [0x480,0x470,15,14,'Ran'],
+      [0xe84,0xe8c,0,1,'%d failed',0xe9c], [0xf50,0xf58,0,1,'%s %d commands',0xf68],
+    ]},
+    {size:5552, guards:[
+      [0x2c0,0x9a8c116b],[0x2d8,0x9a8d118c],[0x440,0x9a831042],
+      [0x458,0x9a841063],[0x484,0x9a8d118c],[0x49c,0x9a8e11ad],
+    ], literals:[
+      [0x2c8,0x2b8,12,11,'Running'], [0x2d0,0x2bc,13,12,'Ran'],
+      [0x2ec,0x2e8,0,1,'1 command'], [0x318,0x320,0,1,'%d commands',0x330],
+      [0x448,0x438,3,2,'Running'], [0x450,0x43c,4,3,'Ran'],
+      [0x48c,0x47c,13,12,'Running'], [0x494,0x480,14,13,'Ran'],
+      [0xdfc,0xe04,0,1,'%d failed',0xe14], [0xec8,0xed0,0,1,'%s %d commands',0xee0],
+    ]},
+    {size:5552, guards:[
+      [0x2bc,0x9a8c116b],[0x2d4,0x9a8d118c],[0x43c,0x9a831042],
+      [0x454,0x9a841063],[0x480,0x9a8d118c],[0x498,0x9a8e11ad],
+    ], literals:[
+      [0x2c4,0x2b4,12,11,'Running'], [0x2cc,0x2b8,13,12,'Ran'],
+      [0x2e8,0x2e4,0,1,'1 command'], [0x314,0x31c,0,1,'%d commands',0x32c],
+      [0x444,0x434,3,2,'Running'], [0x44c,0x438,4,3,'Ran'],
+      [0x488,0x478,13,12,'Running'], [0x490,0x47c,14,13,'Ran'],
+      [0xe00,0xe08,0,1,'%d failed',0xe18], [0xed0,0xed8,0,1,'%s %d commands',0xee8],
+    ]},
+  ]],
+  [render + 'buildFoldLine', [
+    {size:2128, guards:[[0x728,0x9a820021],[0x73c,0x9a830040]], literals:[
+      [0x5a0,0x5a8,0,1,'%d %s',0x5b8], [0x6b8,0x6c0,0,1,': %d failed',0x6d0],
+      [0x72c,0x720,2,1,'action',undefined,'cli-noun:'], [0x734,0x724,3,2,'actions',undefined,'cli-noun:'],
+      [0x754,0x75c,0,1,'%d more %s',0x76c],
+    ]},
+    {size:416, guards:[[0x78,0x9a840061],[0x8c,0x9a840060]], literals:[
+      [0x7c,0x70,3,3,'action',undefined,'cli-noun:'], [0x84,0x74,4,4,'actions',undefined,'cli-noun:'],
+      [0xa0,0xa8,0,1,'%d more %s',0xb8],
+    ]},
+  ]],
   ...[['header','└ Context Usage'],['footer','Related: /artifact · /skill · /rewind']].map(([method,text]) =>
     [model + 'ContextModel.' + method, [
       {size:288,literals:[[0x60,0x68,2,3,text]],verifiedCalls:[[0xe0,style]]},
       {size:256,literals:[[0x48,0x50,1,2,text]],verifiedCalls:[[0xc8,style]]},
     ]]),
-  [model + 'ContextModel.scrollableBody',[
-    contextFileLayout(6816,[0x1330,0x14e4,0x1698,0x1858]),
-    contextFileLayout(6000,[0x1000,0x11b4,0x1368,0x1528]),
-    contextFileLayout(6064,[0x1040,0x11f4,0x13a8,0x1568]),
-  ]],
   // The conditional workflow labels distinguish the two equal-sized layouts.
-  [model + 'ContextModel.renderStats',[0,8,16].map(expandedContextStatsLayout)],
-  [model + 'AgentsModel.RenderHeader', {size:2080,
-    verifiedCalls:[[0x4a8,model + 'renderAgentCreatePathLine'],[0x5e4,model + 'renderAgentCreatePathLine']], literals:[
-      [0x150,0x158,2,3,'fork the current conversation'], [0x174,0x17c,2,3,'create a new conversation'],
-      [0x1bc,0x1c4,0,1,'[ Switch will %s on exit ]',0x1d8],
-      [0x250,0x258,3,4,'  [ Loading agents... ]'], [0x2b0,0x2b8,3,4,'  [ Selecting agent... ]'],
-      [0x31c,0x324,3,4,'Create New Agents'], [0x49c,0x4a4,0,1,'Workspace: '], [0x5d0,0x5d8,0,1,'Global: '],
-  ]}],
+  [model + 'ContextModel.renderStats',[0,8,16,24].map(expandedContextStatsLayout)],
+  [model + 'AgentsModel.RenderHeader', [
+    {size:2080,
+      verifiedCalls:[[0x4a8,model + 'renderAgentCreatePathLine'],[0x5e4,model + 'renderAgentCreatePathLine']], literals:[
+        [0x150,0x158,2,3,'fork the current conversation'], [0x174,0x17c,2,3,'create a new conversation'],
+        [0x1bc,0x1c4,0,1,'[ Switch will %s on exit ]',0x1d8],
+        [0x250,0x258,3,4,'  [ Loading agents... ]'], [0x2b0,0x2b8,3,4,'  [ Selecting agent... ]'],
+        [0x31c,0x324,3,4,'Create New Agents'], [0x49c,0x4a4,0,1,'Workspace: '], [0x5d0,0x5d8,0,1,'Global: '],
+    ]},
+    {size:2096,
+      verifiedCalls:[[0x4b0,model + 'renderAgentCreatePathLine'],[0x5f4,model + 'renderAgentCreatePathLine']], literals:[
+        [0x150,0x158,2,3,'fork the current conversation'], [0x174,0x17c,2,3,'create a new conversation'],
+        [0x1bc,0x1c4,0,1,'[ Switch will %s on exit ]',0x1d8],
+        [0x250,0x258,3,4,'  [ Loading agents... ]'], [0x2b0,0x2b8,3,4,'  [ Selecting agent... ]'],
+        [0x31c,0x324,3,4,'Create New Agents'], [0x4a4,0x4ac,0,1,'Workspace: '], [0x5e0,0x5e8,0,1,'Global: '],
+    ]},
+  ]],
   [render + 'AltScreenHint', {size:240, formats:undefined, guards:[[0x64,0xd65f03c0],[0xbc,0xd65f03c0]], literals:[
     [0x50,0x58,0,1,'⚠ terminal does not support alt screen'],
     [0x80,0x88,0,1,'⚠ terminal %q does not support alt screen',0x98],
@@ -818,14 +1127,16 @@ function collectQuotaDescriptionPrefix(buffer, metadata, translate) {
   const callee = offset => callTarget(word(offset), fn.rva + offset);
   const matches = [];
   // Rendered description in X0/X1 becomes the middle argument of
-  // concat(indent, description, newline). The stack scratch buffer may move.
+  // concat(indent, description, newline). 1.6.4 wraps lines with "\n" (1 byte)
+  // instead of "\n\n" (2 bytes); the stack scratch buffer may move.
   for (let start = 0; start + 44 <= fn.size; start += 4) {
+    const trailingLength = word(start+24) === 0xaa0203e6 ? 2 : word(start+24) === 0xb24003e6 ? 1 : 0;
     if (callee(start) !== render.rva || word(start+4) !== 0xb27f03e2 || word(start+8) !== 0xaa0003e3 ||
-        word(start+12) !== 0xaa0103e4 || word(start+24) !== 0xaa0203e6 ||
+        word(start+12) !== 0xaa0103e4 || !trailingLength ||
         opcode(word(start+28),0xffc003ff) !== 0x910003e0 || callee(start+40) !== concat3.rva) continue;
     const indentAddress = literalAddress(buffer,metadata,fn,start+32,1);
     if (readString(buffer,metadata,indentAddress,2) === '  ' &&
-        readString(buffer,metadata,literalAddress(buffer,metadata,fn,start+16,5),2) === '\n\n') {
+        readString(buffer,metadata,literalAddress(buffer,metadata,fn,start+16,5),trailingLength) === '\n'.repeat(trailingLength)) {
       matches.push({start,indentAddress});
     }
   }
@@ -899,17 +1210,31 @@ function quotaDescriptionPrefixCode(patch, address, translatedAddress, imageBase
   return output;
 }
 
+const complexGraphemePattern = /[\p{Mark}\p{Cf}\p{Extended_Pictographic}\u200d\ufe0e\ufe0f\ud800-\udfff]/u;
+const markOnlyPattern = /^[\p{Mark}\p{Cf}]+$/u;
+const wideUiCharPattern = /[\p{Script=Han}\p{Script=Hangul}\p{Script=Hiragana}\p{Script=Katakana}\p{Extended_Pictographic}\u3000-\u303f\uff01-\uff60\uffe0-\uffe6]/u;
+let graphemeSegmenter;
+
 function fixedUiColumns(value) {
+  if (!complexGraphemePattern.test(value)) {
+    let columns = 0;
+    for (let i = 0; i < value.length; i++) {
+      const code = value.charCodeAt(i);
+      if (code < 0x1100) { columns += 1; continue; }
+      columns += wideUiCharPattern.test(value[i]) ? 2 : 1;
+    }
+    return columns;
+  }
+  graphemeSegmenter ??= new Intl.Segmenter('zh', {granularity:'grapheme'});
   let columns = 0;
-  const graphemes = new Intl.Segmenter('zh', {granularity:'grapheme'}).segment(value);
-  for (const {segment} of graphemes) {
-    if (/^[\p{Mark}\p{Cf}]+$/u.test(segment)) continue;
-    columns += /[\p{Script=Han}\p{Script=Hangul}\p{Script=Hiragana}\p{Script=Katakana}\p{Extended_Pictographic}\u3000-\u303f\uff01-\uff60\uffe0-\uffe6]/u.test(segment) ? 2 : 1;
+  for (const {segment} of graphemeSegmenter.segment(value)) {
+    if (markOnlyPattern.test(segment)) continue;
+    columns += wideUiCharPattern.test(segment) ? 2 : 1;
   }
   return columns;
 }
 
-function collectTaskStatusWidths(buffer, metadata, translate, delta) {
+function collectTaskStatusWidths(buffer, metadata, translate, delta, tailDelta = delta) {
   const deltas = Object.fromEntries(['running','cancelled','failed','completed',' (exit %d)'].map(original => {
     const rendered = translate(original) ?? original;
     return [original,Buffer.byteLength(rendered) - fixedUiColumns(rendered)];
@@ -919,7 +1244,7 @@ function collectTaskStatusWidths(buffer, metadata, translate, delta) {
     throw new Error('CLI 任务状态列宽修正超出立即数范围');
   }
   const fn = uniqueFunction(metadata,taskListView);
-  return {...inspectTaskStatusWidths(buffer,metadata,fn,delta), deltas};
+  return {...inspectTaskStatusWidths(buffer,metadata,fn,delta,tailDelta), deltas};
 }
 
 function collectCompactionMarkerWidths(buffer, metadata, translate) {
@@ -942,7 +1267,7 @@ function collectCompactionMarkerWidths(buffer, metadata, translate) {
     if (buffer.readUInt32LE(fn.fileOffset + offset) !== word) throw new CliCompatibilityError('CLI 压缩横幅标题来源已变化');
   }
   const sites = [[0xa4,1,5,0xeb02003f],[0xb4,1,16,0xcb010043],[0xe0,3,5,0x8b440463]].map(([offset,register,operandShift,word]) => {
-    if (buffer.readUInt32LE(fn.fileOffset + offset) !== word) throw new CliCompatibilityError('CLI 压缩横幅列宽消费者已变化');
+    if (buffer.readUInt32LE(fn.fileOffset + offset) !== word) throw new CliCompatibilityError('CLI 压缩横幅列宽读取位置已变化');
     return {rva:fn.rva + offset,fileOffset:fn.fileOffset + offset,register,operandShift,word};
   });
   return {imageBase:metadata.imageBase,deltas,sites};
@@ -1005,12 +1330,21 @@ function compactionMarkerWidthCode(plan, site, address) {
   return code;
 }
 
+const formatSpecPattern = /%[-+# 0]*(?:\d+|\*)?(?:\.(?:\d+|\*))?[a-zA-Z%]/g;
+
+function sameStringArray(first, second) {
+  if (first.length !== second.length) return false;
+  for (let i = 0; i < first.length; i++) if (first[i] !== second[i]) return false;
+  return true;
+}
+
 /** Collect display literals and UI-only tables; source strings stay untouched. */
 export function collectCliStatusLocalizationPatches(buffer, dictionary, metadata = inspectNativeBinary(buffer), { codeSpace } = {}) {
   if (Array.isArray(metadata.functions)) metadata = {...metadata, functions:new Map(metadata.functions.map(fn => [fn.name,fn]))};
   const strings = dictionary?.strings ?? dictionary;
   if (!strings || typeof strings !== 'object') throw new TypeError('CLI translations must be an object');
-  const patches = [], missing = [], casePatches = [], formats = value => value.match(/%[-+# 0]*(?:\d+|\*)?(?:\.(?:\d+|\*))?[a-zA-Z%]/g) ?? [];
+  const patches = [], missing = [], casePatches = [];
+  const formats = value => value.includes('%') ? (value.match(formatSpecPattern) ?? []) : [];
   const translate = (original, namespace = 'cli-ui:') => {
     const value = strings[namespace + original] ?? (namespace === 'cli-ui:' ? strings[original] : undefined);
     return typeof value === 'string' && value ? value : undefined;
@@ -1022,14 +1356,22 @@ export function collectCliStatusLocalizationPatches(buffer, dictionary, metadata
     if (patch.sharedLength && Buffer.byteLength(translated) !== patch.sourceLength) {
       throw new Error(`CLI 共享长度文案需保持 ${patch.sourceLength} 字节：${patch.original}`);
     }
-    const originalFormats = formats(patch.original);
-    const translatedFormats = formats(translated).map(format =>
-      patch.wrapsError && format === '%.0w' ? '%w' : format);
-    // Some counters pass an English noun or plural suffix as the second argument.
-    // The localized template consumes that argument at zero precision.
-    const validFormats = (patch.countNoun || patch.pluralSuffix)
-      ? JSON.stringify(originalFormats) === '["%d","%s"]' && JSON.stringify(translatedFormats) === '["%d","%.0s"]'
-      : JSON.stringify(originalFormats) === JSON.stringify(translatedFormats);
+    let validFormats;
+    if (!patch.countNoun && !patch.pluralSuffix && !patch.original.includes('%') && !translated.includes('%')) {
+      validFormats = true;
+    } else {
+      const originalFormats = formats(patch.original);
+      const rawTranslated = formats(translated);
+      const translatedFormats = patch.wrapsError
+        ? rawTranslated.map(format => format === '%.0w' ? '%w' : format)
+        : rawTranslated;
+      // Some counters pass an English noun or plural suffix as the second argument.
+      // The localized template consumes that argument at zero precision.
+      validFormats = (patch.countNoun || patch.pluralSuffix)
+        ? originalFormats.length === 2 && originalFormats[0] === '%d' && originalFormats[1] === '%s' &&
+          translatedFormats.length === 2 && translatedFormats[0] === '%d' && translatedFormats[1] === '%.0s'
+        : sameStringArray(originalFormats, translatedFormats);
+    }
     if (!validFormats) {
       throw new Error(`CLI 状态译文改变了格式参数：${patch.original}`);
     }
@@ -1151,7 +1493,7 @@ export function collectCliStatusLocalizationPatches(buffer, dictionary, metadata
       const profile = matches ? {...declaration, ...updated} : resolve(buffer, metadata, declaration, dictionary);
       collectProfile(profile);
       if (profile.name === taskListView) {
-        const plan = collectTaskStatusWidths(buffer,metadata,translate,profile.literals[0][0] - 0x690);
+        const plan = collectTaskStatusWidths(buffer,metadata,translate,profile.literals[0][0] - 0x690,profile.widthDelta);
         checkReachable(plan?.sites);
         statusWidths = plan;
       }
@@ -1214,23 +1556,62 @@ export function collectCliStatusLocalizationPatches(buffer, dictionary, metadata
     // Localize the label in the copied option template, keeping Value="other".
     const live = uniqueFunction(metadata, model + 'liveSettingFields');
     const allocate = uniqueFunction(metadata, 'runtime.newobject');
-    const copySixOptions = [0xaa0003e2,0xb27e03f8,0xacc14430,0xac814410,0xacc14430,0xac814410,
-      0xd1000718,0xb5ffff78,0xad404430,0xad004410,0xb27f07e1];
+    const layouts = [
+      {stride:48, register:1, requireAlloc:true, index:5, words:[0xaa0003e2,0xb27e03f8,0xacc14430,0xac814410,0xacc14430,0xac814410,
+        0xd1000718,0xb5ffff78,0xad404430,0xad004410,0xb27f07e1]},
+      {stride:56, register:1, requireAlloc:true, index:5, words:[0xaa0003e2,0xd28000b8,0xacc14430,0xac814410,0xacc14430,0xac814410,
+        0xd1000718,0xb5ffff78,0x3dc00030,0x3d800010,0xb27f07e1]},
+      {stride:88, register:3, requireAlloc:false, index:5, words:[0xaa0003e1,0xb27d03f8,0xacc14470,0xac814410,0xacc14470,0xac814410,
+        0xd1000718,0xb5ffff78,0x3dc00070,0x3d800010,0xb27f07e3]},
+    ];
     const word = offset => buffer.readUInt32LE(live.fileOffset + offset);
     const templates = [];
-    for (let offset = 4; offset + 8 + copySixOptions.length * 4 <= live.size; offset += 4) {
-      if (callTarget(word(offset - 4), live.rva + offset - 4) !== allocate.rva ||
-          !copySixOptions.every((expected,index) => word(offset + 8 + index * 4) === expected)) continue;
-      templates.push(literalAddress(buffer,metadata,live,offset,1));
+    for (const layout of layouts) {
+      for (let offset = 4; offset + 8 + layout.words.length * 4 <= live.size; offset += 4) {
+        if ((layout.requireAlloc && callTarget(word(offset - 4), live.rva + offset - 4) !== allocate.rva) ||
+            !layout.words.every((expected,index) => word(offset + 8 + index * 4) === expected)) continue;
+        templates.push({address:literalAddress(buffer,metadata,live,offset,layout.register), stride:layout.stride, index:layout.index});
+      }
     }
-    if (templates.length !== 1) throw new CliCompatibilityError('CLI 语音选项显示表复制已变化');
-    const [playbackOptions] = templates;
-    const customValue = fileOffsetFor(metadata,playbackOptions + 5 * 48,16);
-    if (buffer.readBigUInt64LE(customValue + 8) !== 5n ||
-        readString(buffer,metadata,Number(buffer.readBigUInt64LE(customValue)),5) !== 'other') {
-      throw new CliCompatibilityError('CLI 自定义语速选项身份已变化');
+    // 1.6.4 shares a single static 88-byte custom option template ("other" / "other...")
+    // copied into the trailing slot of both the speed and volume option slices.
+    const sharedCustomWords = [0xad404470,0xad004430,0xad414470,0xad014430,0x3dc01070,0x3d801030,0xf9402879,0xf9002839];
+    const sharedTemplates = new Set();
+    for (let offset = 0; offset + 8 + sharedCustomWords.length * 4 <= live.size; offset += 4) {
+      if (!sharedCustomWords.every((expected, i) => word(offset + 8 + i * 4) === expected)) continue;
+      const address = literalAddress(buffer, metadata, live, offset, 3);
+      if (address !== null) sharedTemplates.add(address);
     }
-    collectTable(live,playbackOptions + 5 * 48 + 16,16,1,['other...']);
+    if (templates.length !== 1 && sharedTemplates.size === 1) {
+      const [customOption] = sharedTemplates;
+      const customValue = fileOffsetFor(metadata, customOption, 16);
+      if (buffer.readBigUInt64LE(customValue + 8) !== 5n ||
+          readString(buffer, metadata, Number(buffer.readBigUInt64LE(customValue)), 5) !== 'other') {
+        throw new CliCompatibilityError('CLI 自定义语速选项标识已变化');
+      }
+      collectTable(live, customOption + 16, 16, 1, ['other...']);
+    } else {
+      if (templates.length !== 1) throw new CliCompatibilityError('CLI 语音选项显示表复制已变化');
+      const [{address:playbackOptions, stride, index}] = templates;
+      const customValue = fileOffsetFor(metadata,playbackOptions + index * stride,16);
+      if (buffer.readBigUInt64LE(customValue + 8) !== 5n ||
+          readString(buffer,metadata,Number(buffer.readBigUInt64LE(customValue)),5) !== 'other') {
+        throw new CliCompatibilityError('CLI 自定义语速选项标识已变化');
+      }
+      collectTable(live,playbackOptions + index * stride + 16,16,1,['other...']);
+      // 1.6.0 also adds a 5-element custom volume/threshold option table with "other...".
+      const extraWords = [0xaa0003e2,0xb27f07f8,0xacc14430,0xac814410,0xacc14430,0xac814410,
+        0xd1000718,0xb5ffff78,0xad404430,0xad004410,0x3dc00830,0x3d800810,0xf9401839,0xf9001819,0xd28000a1];
+      for (let offset = 4; offset + 8 + extraWords.length * 4 <= live.size; offset += 4) {
+        if (callTarget(word(offset - 4), live.rva + offset - 4) !== allocate.rva ||
+            !extraWords.every((expected,i) => word(offset + 8 + i * 4) === expected)) continue;
+        const addr = literalAddress(buffer,metadata,live,offset,1);
+        const val = fileOffsetFor(metadata,addr + 4 * 88,16);
+        if (buffer.readBigUInt64LE(val + 8) === 5n && readString(buffer,metadata,Number(buffer.readBigUInt64LE(val)),5) === 'other') {
+          collectTable(live,addr + 4 * 88 + 16,16,1,['other...']);
+        }
+      }
+    }
   });
   collectGroup('额度模型列表前缀', () => {
     const prefix = collectQuotaDescriptionPrefix(buffer,metadata,translate);
@@ -1280,6 +1661,17 @@ export function collectCliUsageDisplayStrings(buffer, dictionary, metadata = ins
         stackAddress(word(0x7c)) === 0x910003e0 && addOffset(word(16)) === addOffset(word(0x7c)) &&
         word(0x80) === 0xb24003e1 && word(0x84) === 0xaa0103e2 &&
         callTarget(word(0x88),pc+0x88) === metadata.imageBase + render.rva},
+    {name:'额度周期标签', method:'renderQuotaGroup', span:0x94, offset:8, pointer:3, length:4,
+      alternative:true,
+      matches:(word,pc) => render && !metadata.ambiguousFunctions?.has(render.name) &&
+        stackAddress(word(0)) === 0x910003fb && stackAddress(word(4)) === 0x9100037b &&
+        word(8) === 0xa9401363 && opcode(word(12),0xff00001f) === 0xb4000004 &&
+        stackAddress(word(16)) === 0x910003fb && stackAddress(word(20)) === 0x9100037b &&
+        word(24) === 0xa9001363 &&
+        opcode(word(0x80),0xff8003ff) === 0x910003e0 && opcode(word(0x84),0xff8003ff) === 0x91000000 &&
+        addOffset(word(16)) + addOffset(word(20)) === addOffset(word(0x80)) + addOffset(word(0x84)) &&
+        word(0x88) === 0xb24003e1 && word(0x8c) === 0xaa0103e2 &&
+        callTarget(word(0x90),pc+0x90) === metadata.imageBase + render.rva},
     {name:'额度周期标签', method:'renderQuotaGroup', span:0x4c, offset:4, pointer:4, length:5, alternative:true,
       matches:(word,pc) => render && !metadata.ambiguousFunctions?.has(render.name) &&
         stackAddress(word(0)) === 0x910003fb && word(4) === 0xa9401764 &&
@@ -1287,6 +1679,17 @@ export function collectCliUsageDisplayStrings(buffer, dictionary, metadata = ins
         stackAddress(word(0x3c)) === 0x910003e0 && addOffset(word(8)) === addOffset(word(0x3c)) &&
         word(0x40) === 0xb24003e1 && word(0x44) === 0xaa0103e2 &&
         callTarget(word(0x48),pc + 0x48) === metadata.imageBase + render.rva},
+    // 1.6.4 widens renderQuotaGroup's stack frame past 4 KiB, splitting the
+    // destination []string address into two ADD instructions.
+    {name:'额度周期标签', method:'renderQuotaGroup', span:0x54, offset:4, pointer:4, length:5, alternative:true,
+      matches:(word,pc) => render && !metadata.ambiguousFunctions?.has(render.name) &&
+        stackAddress(word(0)) === 0x910003fb && word(4) === 0xa9401764 &&
+        opcode(word(8),0xff8003ff) === 0x910003fb && opcode(word(12),0xff8003ff) === 0x9100037b &&
+        word(16) === 0xa9001764 &&
+        opcode(word(0x40),0xff8003ff) === 0x910003e0 && opcode(word(0x44),0xff8003ff) === 0x91000000 &&
+        addOffset(word(8)) + addOffset(word(12)) === addOffset(word(0x40)) + addOffset(word(0x44)) &&
+        word(0x48) === 0xb24003e1 && word(0x4c) === 0xaa0103e2 &&
+        callTarget(word(0x50),pc + 0x50) === metadata.imageBase + render.rva},
     // Load the pointer/length from adjacent cells of the same frame, then
     // copy them into the description to be wrapped. Both frame offsets may move.
     {name:'额度说明', method:'renderQuotaDescription', span:24, offset:12, pointer:1, length:2,
@@ -1332,10 +1735,15 @@ export function collectCliUsageDisplayStrings(buffer, dictionary, metadata = ins
 export function collectCliSummaryNounDisplayStrings(buffer, dictionary, metadata = inspectNativeBinary(buffer)) {
   const strings = dictionary?.strings ?? dictionary;
   if (!strings || typeof strings !== 'object') throw new TypeError('CLI translations must be an object');
-  const fn = uniqueFunction(metadata, render + 'buildFoldLine'), conv = uniqueFunction(metadata, 'runtime.convTstring');
-  const layout = {2144:[0x58c,0xf94043e1],2128:[0x588,0xf94047e1]}[fn.size];
-  const [offset, word] = layout ?? [];
-  if (!layout || buffer.readUInt32LE(fn.fileOffset + offset - 4) !== 0xf94097e0 ||
+  const conv = uniqueFunction(metadata, 'runtime.convTstring');
+  const tally = metadata.functions.get(render + 'summarizeActionTally');
+  const fn = tally && !metadata.ambiguousFunctions?.has(render + 'summarizeActionTally')
+    ? tally : uniqueFunction(metadata, render + 'buildFoldLine');
+  const layout = fn === tally
+    ? {1792:[0x55c,0xf94067e0,0xf9403be1],1808:[0x56c,0xf9406be0,0xf9403be1],1904:[0x5cc,0xf94067e0,0xf9403be1]}[fn.size]
+    : {2144:[0x58c,0xf94097e0,0xf94043e1],2128:[0x588,0xf94097e0,0xf94047e1]}[fn.size];
+  const [offset, prevWord, word] = layout ?? [];
+  if (!layout || buffer.readUInt32LE(fn.fileOffset + offset - 4) !== prevWord ||
       buffer.readUInt32LE(fn.fileOffset + offset) !== word ||
       callTarget(buffer.readUInt32LE(fn.fileOffset + offset + 4), fn.rva + offset + 4) !== conv.rva) {
     throw new CliCompatibilityError('CLI 聚合计数名词显示入口已变化');
@@ -1365,7 +1773,7 @@ export function applyCliStatusLocalizationPatches(buffer, plan, allocateString, 
     }
     for (const [widthPlan,buildCode] of [[plan.statusWidths,taskStatusWidthCode],[plan.compactionWidths,compactionMarkerWidthCode]]) {
       for (const site of widthPlan?.sites ?? []) {
-        if (buffer.readUInt32LE(site.fileOffset) !== site.word) throw new Error('CLI 显示列宽消费者在检查后已变化');
+        if (buffer.readUInt32LE(site.fileOffset) !== site.word) throw new Error('CLI 显示列宽读取位置在检查后已变化');
         const address = options.codeAddress + codeBytes;
         const code = buildCode(widthPlan,site,address);
         widthThunks.push({site,address,code,offset:options.codeFileOffset + codeBytes});

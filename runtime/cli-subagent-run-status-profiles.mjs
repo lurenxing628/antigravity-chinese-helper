@@ -25,7 +25,9 @@ export const subagentRunStatusProfiles = [
   {name:render + 'FormatSubagentModel', literals:[[0x88,0x90,0,1,'Blocked · ']], verifiedCalls:[[0x94,width]]},
   {name:render + 'SubagentRenderInfo.RenderRow', literals:[[0x210,0x218,0,1,'Blocked · ']], verifiedCalls:[[0x21c,width]]},
   {name:renderInfo, formats:['Agent(%s)']},
-  {name:renderInfo, literals:[[0x374,0x370,6,7,'Tool'], [0x3c4,0x3c0,6,7,'Tool']]},
+  {name:renderInfo, literals:[[0x374,0x370,6,7,'Tool'], [0x3c4,0x3c0,6,7,'Tool']],
+    resolve:(buffer, metadata, profile) => metadata.functions.has(render + 'ToolDisplayName')
+      ? {...profile, literals:[], verifiedCalls:[]} : relocateStatusLiteralGroup(buffer, metadata, profile)},
   {name:renderInfo, resolve:relocateStatusLiteralLayouts, layouts:[3,4].map(len => ({
     literals:[[0,-4,5,len,'1 step'], [0x2c,0x34,0,1,'%d steps',0x44]],
   }))},
@@ -86,21 +88,50 @@ export const subagentRunStatusProfiles = [
     if (displayLength('1 task') !== displayLength('Listed')) throw new CliCompatibilityError('CLI 任务列表的 Listed 和 1 task 共用显示长度');
     return relocateStatusLiteralGroup(buffer, metadata, profile);
   }},
-  {name:tools + 'formatStatusMarkdown', optional:true, literals:[
-    [0x68,0x70,2,3,'**Status**: %s'], [0xb0,0xb8,2,3,' • **Last progress**: %v ago'],
-    [0x134,0x13c,2,3,'\n\n*No log output recorded yet.*'],
-  ], verifiedCalls:[[0x80,'fmt.Fprintf'],[0xc8,'fmt.Fprintf'],[0x14c,'fmt.Fprintf']]},
+  {name:tools + 'formatStatusMarkdown', optional:true, resolve:relocateStatusLiteralLayouts, layouts:[
+    {literals:[
+      [0x68,0x70,2,3,'**Status**: %s'], [0xb0,0xb8,2,3,' • **Last progress**: %v ago'],
+      [0x134,0x13c,2,3,'\n\n*No log output recorded yet.*'],
+    ], verifiedCalls:[[0x80,'fmt.Fprintf'],[0xc8,'fmt.Fprintf'],[0x14c,'fmt.Fprintf']]},
+    {literals:[
+      [0x68,0x70,2,3,'**Status**: %s'], [0xb0,0xb8,2,3,' • **Last progress**: %v ago'],
+      [0x114,0x11c,2,3,'\n\n*No log output recorded yet.*'],
+    ], verifiedCalls:[[0x80,'fmt.Fprintf'],[0xc8,'fmt.Fprintf'],[0x12c,'fmt.Fprintf']]},
+  ]},
   // These statuses and callouts are drawn after classification. The workflow
   // state map still uses the original strings as lookup keys.
   {name:render + 'workflowAgentRow', literals:[
     [0xdc,0xd8,3,2,'Canceled'], [0x1b0,0x1ac,3,2,'Idle'],
     [0x21c,0x218,3,2,'Running'], [0x294,0x29c,3,4,'Needs approval'],
   ]},
-  {name:alert, literals:[[0x1a8,0x1a4,3,4,'Tool'], [0x238,0x240,3,4,' needs approval for '],
-    [0x2ec,0x2e8,4,3,'approve'], [0x8a4,0x8ac,3,4,' manage'],
-  ], verifiedCalls:[[0x254,'runtime.concatstring3'], [0x8b8,'runtime.concatstring2']]},
-  {name:alert, literals:[[0xeec,0xef4,3,4,' has a question'], [0xf18,0xf10,5,4,'answer']],
-    verifiedCalls:[[0xf00,'runtime.concatstring2']]},
+  {name:alert, resolve:relocateStatusLiteralLayouts, layouts:[
+    {literals:[[0x1a8,0x1a4,3,4,'Tool'], [0x238,0x240,3,4,' needs approval for '],
+      [0x2ec,0x2e8,4,3,'approve']], verifiedCalls:[[0x254,'runtime.concatstring3']]},
+    {literals:[[0x1c0,0x1bc,3,4,'Tool'], [0x258,0x260,3,4,' needs approval for '],
+      [0x3a0,0x398,4,4,'approve']], verifiedCalls:[[0x278,'runtime.concatstring3']]},
+    {literals:[[0x180,0x17c,3,4,'Tool'], [0x218,0x220,3,4,' needs approval for '],
+      [0x3c8,0x3c0,3,2,'review'], [0x3e0,0x3d8,4,4,'approve']],
+      verifiedCalls:[[0x238,'runtime.concatstring3'], [0x3b0,'google3/third_party/jetski/cli/types/types.ClassifyComputerPermission']]},
+    {literals:[[0,8,3,4,' needs approval for '], [0x1cc,0x1c4,3,2,'review'], [0x1e4,0x1dc,4,4,'approve']],
+      verifiedCalls:[[0x20,'runtime.concatstring3'], [0x1b4,'google3/third_party/jetski/cli/types/types.ClassifyComputerPermission']]},
+  ]},
+  {name:alert, literals:[[0,8,3,4,' manage']], verifiedCalls:[[20,'runtime.concatstring2']]},
+  {name:alert, literals:[[0,8,7,8,' inspect']], verifiedCalls:[[24,'runtime.concatstring4']],
+    resolve:(buffer, metadata, profile) => {
+      try { return relocateStatusLiteralGroup(buffer, metadata, profile); }
+      catch (error) {
+        if (error instanceof CliCompatibilityError) return {...profile, literals:[], verifiedCalls:[]};
+        throw error;
+      }
+    }},
+  {name:alert, resolve:relocateStatusLiteralLayouts, layouts:[
+    {literals:[[0xeec,0xef4,3,4,' has a question'], [0xf18,0xf10,5,4,'answer']],
+      verifiedCalls:[[0xf00,'runtime.concatstring2']]},
+    {literals:[[0,8,3,4,' has a question'], [0x2c,0x24,4,4,'answer']],
+      verifiedCalls:[[0x14,'runtime.concatstring2']]},
+    {literals:[[0,8,3,4,' has a question'], [0x2c,0x24,4,3,'answer']],
+      verifiedCalls:[[0x14,'runtime.concatstring2']]},
+  ]},
   {name:manager + 'HandleSubagentUserInput', formats:['Sent message to %s: %s', 'Failed to send message to %s: %v']},
   {name:manager + 'TriggerSubagentApprovalFast.func1', formats:['Tool confirmation failed: %v']},
 ].map(profile => profile.literals ? {resolve:relocateStatusLiteralGroup, ...profile} : profile);

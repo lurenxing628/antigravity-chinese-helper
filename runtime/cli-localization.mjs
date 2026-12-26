@@ -8,23 +8,41 @@ export { stringLengthImmediate, pageAddress, fileOffsetFor, addressInstructions 
 const RET = 0xd65f03c0;
 const decoder = new TextDecoder('utf-8', { fatal:true });
 const own = (value, key) => Object.prototype.hasOwnProperty.call(value, key);
-const normalize = value => value.trim().replace(/\s+/g, ' ').replace(/[‘’]/g, "'").replace(/[“”]/g, '"');
+const needsNormalization = /[\t\n\r‘’“”]|  |^\s|\s$/;
+const normalize = value => needsNormalization.test(value)
+  ? value.trim().replace(/\s+/g, ' ').replace(/[‘’]/g, "'").replace(/[“”]/g, '"')
+  : value;
 const commandDescription = /\/cli\/(?:commands\/commands|live\/live)\.(?:\(\*?[^)]+\)|[^.]+)\.Description$/;
 const settingsInitializer = 'google3/third_party/jetski/cli/model/model.settingFields.func1';
 const liveSettingsInitializer = 'google3/third_party/jetski/cli/model/model.liveSettingFields';
 const remoteSettingsInitializer = 'google3/third_party/jetski/cli/model/model.remoteSettingFields';
 const settingsRenderer = 'google3/third_party/jetski/cli/model/model.SettingsModel.renderFieldLines';
+const settingsRendererWithLimit = 'google3/third_party/jetski/cli/model/model.SettingsModel.renderFieldLinesWithLimit';
+const externalSettingsAppender = 'google3/third_party/jetski/cli/model/model.appendExternalSettingFields';
 const settingGroups = 'google3/third_party/jetski/cli/model/model.settingGroups';
 const groupedSettingStride = 216;
+const multiSelectSettingStride = 232;
 
-function createTranslator(dictionary) {
+const nonCliPrefixPattern = /^[a-z][\w.-]*:/;
+
+export function createTranslator(dictionary) {
   const strings = dictionary?.strings ?? dictionary;
   if (!strings || typeof strings !== 'object') throw new TypeError('CLI translations must be an object');
-  const normalized = new Map(Object.entries(strings).filter(([,value]) => typeof value === 'string')
-    .map(([key, value]) => [normalize(key), value]));
+  let normalized = null;
+  const getNormalized = () => {
+    if (!normalized) {
+      normalized = new Map();
+      for (const [key, value] of Object.entries(strings)) {
+        if (typeof value !== 'string') continue;
+        if (!key.startsWith('cli-ui:') && nonCliPrefixPattern.test(key)) continue;
+        normalized.set(normalize(key), value);
+      }
+    }
+    return normalized;
+  };
   return original => {
     for (const key of [`cli-ui:${original}`, original]) {
-      const value = own(strings, key) ? strings[key] : normalized.get(normalize(key));
+      const value = own(strings, key) ? strings[key] : getNormalized().get(normalize(key));
       if (typeof value === 'string' && value) return value;
     }
     return null;
@@ -55,7 +73,9 @@ function staticSettingsSlots(buffer, metadata, fn, fields) {
   const tables = [];
   const remote = fn.name === remoteSettingsInitializer;
   const grouped = Boolean(findFunction(metadata, settingGroups));
-  const fieldOffsets = grouped ? {label:0,groupLabel:32,hint:64} : {label:0,hint:16};
+  const multiSelect = Boolean(findFunction(metadata, externalSettingsAppender));
+  const fieldOffsets = multiSelect ? {label:0,groupLabel:32,hint:72}
+    : grouped ? {label:0,groupLabel:32,hint:64} : {label:0,hint:16};
   // Local and live initializers keep the destination in X2. The remote
   // initializer saves the new array on the stack, then copies into X0.
   const loop = remote ? 2 : 3;
@@ -79,6 +99,8 @@ function staticSettingsSlots(buffer, metadata, fn, fields) {
       [[0x3dc00030,0x3d800010],16],
       [[0xf9400039,0xf9000019],8],
       [[0xf9401839,0xf9001819],8],
+      [[0xf9401039,0xf9001019],8],
+      [[0xf9400839,0xf9000819],8],
     ];
     let tail = 0, next = loop + 7;
     for (const [pair, bytes] of tails) {
@@ -89,17 +111,28 @@ function staticSettingsSlots(buffer, metadata, fn, fields) {
     }
     const size = (iterations ?? 0) * 64 + tail;
     const legacyStride = (fn.name === settingsInitializer ? tail === 32 : tail === (remote ? 56 : 8)) ? 168 : 160;
-    const stride = grouped ? groupedSettingStride : legacyStride;
+    const stride = multiSelect ? multiSelectSettingStride : grouped ? groupedSettingStride : legacyStride;
     if (!size || size % stride) continue;
     if (fn.name === liveSettingsInitializer) {
       const nextObject = uniqueFunction(metadata, 'runtime.newobject');
-      const reload = grouped ? 16 : 12;
-      const store = grouped ? 0xf9006041 : stride === 168 ? 0xf9004841 : 0xf9004441;
-      if (offset !== fn.fileOffset + 0x224 || size !== 5 * stride ||
-          offset + (reload + 5) * 4 > fn.fileOffset + fn.size || word(reload) !== 0xf94067e1 || word(reload + 1) !== store ||
-          ((word(reload + 2) & 0x9f00001f) >>> 0) !== 0x90000000 ||
-          ((word(reload + 3) & 0xffc003ff) >>> 0) !== 0x91000000 ||
-          branchTarget(word(reload + 4), fn.rva + 0x224 + (reload + 4) * 4) !== nextObject.rva) {
+      const reload = multiSelect ? 12 : grouped ? 16 : 12;
+      const store = multiSelect ? 0xf9006441 : grouped ? 0xf9006041 : stride === 168 ? 0xf9004841 : 0xf9004441;
+      const expectedRelative = multiSelect ? 0x1f0 : 0x224;
+      const reloadWord = multiSelect ? 0xf9405fe1 : 0xf94067e1;
+      const legacyLive = offset === fn.fileOffset + expectedRelative &&
+        offset + (reload + 5) * 4 <= fn.fileOffset + fn.size && word(reload) === reloadWord && word(reload + 1) === store &&
+        ((word(reload + 2) & 0x9f00001f) >>> 0) === 0x90000000 &&
+        ((word(reload + 3) & 0xffc003ff) >>> 0) === 0x91000000 &&
+        branchTarget(word(reload + 4), fn.rva + expectedRelative + (reload + 4) * 4) === nextObject.rva;
+      const relative = offset - fn.fileOffset;
+      const fusedLive = multiSelect && (relative === 0x200 || relative === 0x204) &&
+        offset + 19 * 4 <= fn.fileOffset + fn.size && ((word(12) & 0xffc003ff) >>> 0) === 0xf94003e1 &&
+        ((word(13) & 0x9f00001f) >>> 0) === 0x90000003 &&
+        ((word(14) & 0xffc003ff) >>> 0) === 0x91000063 && word(15) === 0xa90c8c41 &&
+        ((word(16) & 0x9f00001f) >>> 0) === 0x90000000 &&
+        ((word(17) & 0xffc003ff) >>> 0) === 0x91000000 &&
+        branchTarget(word(18), fn.rva + relative + 18 * 4) === nextObject.rva;
+      if (size !== 5 * stride || (!legacyLive && !fusedLive)) {
         throw new CliCompatibilityError('Unsupported CLI settings display: live field copy changed');
       }
     }
@@ -108,9 +141,8 @@ function staticSettingsSlots(buffer, metadata, fn, fields) {
   }
   if (tables.length !== 1) throw new CliCompatibilityError('Unsupported CLI label display: settings table copy changed');
 
-  // appendExternalSettingFields is inlined here. Its AI Credits field is a
-  // separate template copied in 32-byte pairs, with a final word on 1.5.16.
-  if (fn.name === settingsInitializer && fn.size >= 0x1450) {
+  // appendExternalSettingFields is inlined on older builds and standalone on 1.5.29+.
+  if (fn.name === settingsInitializer && !multiSelect && fn.size >= 0x1450) {
     const {stride} = tables[0];
     const copy = grouped ? [0xb24007f8,0xacc14450,0xac814430,0xacc14450,0xac814430,0xd1000718,0xb5ffff78,
       0x3dc00050,0x3d800030,0xf9400859,0xf9000839] : [0xad404450,0xad004430,0xad414450,0xad014430,0xad424450,
@@ -160,23 +192,59 @@ function collectSupported(name, unsupported, inspect) {
   }
 }
 
+function standaloneExternalLabelSlots(buffer, metadata, fn) {
+  // 1.5.29+ copies Billing Plan and Use AI Credits field-by-field from two
+  // adjacent static templates, constant-folding their label/hint pointers.
+  // Only read labels here; hints are localized at summaryLines display time.
+  const bases = [];
+  for (let relative = 0; relative + 12 <= fn.size; relative += 4) {
+    const word = index => buffer.readUInt32LE(fn.fileOffset + relative + index * 4);
+    if (((word(0) & 0x9f00001f) >>> 0) !== 0x9000001b ||
+        ((word(1) & 0xffc003ff) >>> 0) !== 0x9100037b) continue;
+    const load = word(2);
+    if (load !== 0xa9401f66 && load !== 0xa9400b61) continue;
+    const address = pageAddress(word(0), metadata.imageBase + fn.rva + relative) + ((word(1) >>> 10) & 0xfff) - 8;
+    if (!bases.length || address === bases[0] + multiSelectSettingStride) bases.push(address);
+    if (bases.length === 2) break;
+  }
+  if (bases.length !== 2) throw new CliCompatibilityError('Unsupported CLI settings display: standalone external fields changed');
+  const slots = [];
+  for (let index = 0; index < bases.length; index++) {
+    const fileOffset = fileOffsetFor(metadata, bases[index], multiSelectSettingStride);
+    const sourceAddress = Number(buffer.readBigUInt64LE(fileOffset));
+    const sourceLength = Number(buffer.readBigUInt64LE(fileOffset + 8));
+    if (!sourceLength) continue;
+    const sourceOffset = fileOffsetFor(metadata, sourceAddress, sourceLength);
+    const original = decoder.decode(buffer.subarray(sourceOffset, sourceOffset + sourceLength));
+    slots.push({fileOffset, sourceAddress, sourceLength, sourceOffset, original, field:`external.${index}.label`});
+  }
+  return slots;
+}
+
 function settingFieldSources(buffer, metadata, fields, unsupported) {
   const initializers = [settingsInitializer];
   for (const name of [liveSettingsInitializer, remoteSettingsInitializer]) {
     if (findFunction(metadata, name)) initializers.push(name);
   }
-  return initializers.flatMap(name => collectSupported(name, unsupported, () => {
+  const results = initializers.flatMap(name => collectSupported(name, unsupported, () => {
     const fn = uniqueFunction(metadata, name), slots = staticSettingsSlots(buffer, metadata, fn, fields);
     if (!slots.length && fields.includes('label')) {
       throw new CliCompatibilityError('Unsupported CLI label display: settings table copy changed');
     }
     return slots.map(source => ({fn, source}));
   }) ?? []);
+  if (fields.includes('label') && findFunction(metadata, externalSettingsAppender)) {
+    results.push(...(collectSupported(externalSettingsAppender, unsupported, () => {
+      const fn = uniqueFunction(metadata, externalSettingsAppender);
+      return standaloneExternalLabelSlots(buffer, metadata, fn).map(source => ({fn, source}));
+    }) ?? []));
+  }
+  return results;
 }
 
 /** Collect only verified fixed UI references; this never changes the executable. */
-export function collectCliLocalizationPatches(buffer, dictionary, metadata = inspectNativeBinary(buffer)) {
-  const translate = createTranslator(dictionary);
+export function collectCliLocalizationPatches(buffer, dictionary, metadata = inspectNativeBinary(buffer), { translator } = {}) {
+  const translate = translator ?? createTranslator(dictionary);
   const functions = metadata.functions instanceof Map ? metadata.functions.values() : metadata.functions;
   const patches = [], missing = [], unsupported = [];
   const add = (fn, source, kind) => {
@@ -190,7 +258,7 @@ export function collectCliLocalizationPatches(buffer, dictionary, metadata = ins
     }
   };
   for (const fn of functions) {
-    if (!commandDescription.test(fn.name)) continue;
+    if (!fn.name.endsWith('.Description') || !commandDescription.test(fn.name)) continue;
     const source = collectSupported(fn.name, unsupported, () =>
       staticStringLeaf(buffer, metadata, uniqueFunction(metadata, fn.name)));
     if (source?.original) add(fn, source, 'go-string-leaf');
@@ -257,27 +325,37 @@ function groupedSettingLabelSite(buffer, renderer) {
   };
   const sites = [];
   // Group pages prefer GroupLabel over Label when it is present. After this
-  // selection X5/X6 are the display label shared by the row's render branches.
+  // selection X5/X6 (or X7/X8 in 1.5.29+) are the display label shared by the row's render branches.
   for (let start = 0; start + 60 <= renderer.size; start += 4) {
     const groupLabel = stackSlot(start), label = stackSlot(start + 12);
-    if (label === null || groupLabel !== label + 32 || word(start + 8) !== 0xa9401363 ||
-        word(start + 20) !== 0xa9401b65 || word(start + 32) !== 0xb4000087 || word(start + 36) !== 0xb4000064 ||
-        word(start + 40) !== 0xaa0403e6 || word(start + 44) !== 0xaa0303e5 ||
-        ((word(start + 48) & 0xffc003ff) >>> 0) !== 0x914003fb ||
-        ((word(start + 52) & 0xffc003ff) >>> 0) !== 0x39400367 ||
-        ((word(start + 56) & 0x7f00001f) >>> 0) !== 0x36000007) continue;
-    const contextFileOffset = renderer.fileOffset + start, offset = start + 48;
-    sites.push({functionName:renderer.name, rva:renderer.rva + offset, fileOffset:renderer.fileOffset + offset,
-      word:word(offset), pointerRegister:5, lengthRegister:6, replayFirst:true, contextFileOffset,
-      originalContext:Buffer.from(buffer.subarray(contextFileOffset, contextFileOffset + 60))});
+    if (label === null || groupLabel !== label + 32) continue;
+    if (word(start + 8) === 0xa9401363 && word(start + 20) === 0xa9401b65 &&
+        word(start + 32) === 0xb4000087 && word(start + 36) === 0xb4000064 &&
+        word(start + 40) === 0xaa0403e6 && word(start + 44) === 0xaa0303e5 &&
+        ((word(start + 48) & 0xffc003ff) >>> 0) === 0x914003fb &&
+        ((word(start + 52) & 0xffc003ff) >>> 0) === 0x39400367 &&
+        ((word(start + 56) & 0x7f00001f) >>> 0) === 0x36000007) {
+      const contextFileOffset = renderer.fileOffset + start, offset = start + 48;
+      sites.push({functionName:renderer.name, rva:renderer.rva + offset, fileOffset:renderer.fileOffset + offset,
+        word:word(offset), pointerRegister:5, lengthRegister:6, replayFirst:true, contextFileOffset,
+        originalContext:Buffer.from(buffer.subarray(contextFileOffset, contextFileOffset + 60))});
+    } else if (word(start + 8) === 0xa9401b65 && word(start + 20) === 0xa9402367 &&
+        word(start + 32) === 0xb4000089 && word(start + 36) === 0xb4000066 &&
+        word(start + 40) === 0xaa0603e8 && word(start + 44) === 0xaa0503e7 &&
+        stackSlot(start + 48) !== null && word(start + 56) === 0xa9401b65) {
+      const contextFileOffset = renderer.fileOffset + start, offset = start + 48;
+      sites.push({functionName:renderer.name, rva:renderer.rva + offset, fileOffset:renderer.fileOffset + offset,
+        word:word(offset), pointerRegister:7, lengthRegister:8, replayFirst:true, contextFileOffset,
+        originalContext:Buffer.from(buffer.subarray(contextFileOffset, contextFileOffset + 60))});
+    }
   }
   return sites.length === 1 ? sites[0] : null;
 }
 
 /** Read original labels without changing the identities used by settings search. */
-export function collectCliDisplayLabels(buffer, dictionary, metadata = inspectNativeBinary(buffer)) {
-  const translate = createTranslator(dictionary);
-  const renderer = uniqueFunction(metadata, settingsRenderer);
+export function collectCliDisplayLabels(buffer, dictionary, metadata = inspectNativeBinary(buffer), { translator } = {}) {
+  const translate = translator ?? createTranslator(dictionary);
+  const renderer = uniqueFunction(metadata, findFunction(metadata, settingsRendererWithLimit) ? settingsRendererWithLimit : settingsRenderer);
   const unsupported = [];
   const slots = settingFieldSources(buffer, metadata, ['label','groupLabel'], unsupported).map(({source}) => source);
   const entries = [], missing = [], seen = new Set();
