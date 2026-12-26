@@ -7,6 +7,22 @@ if /bin/ps -axo args= | /usr/bin/awk -v helper="$app_dir/Contents/MacOS/Antigrav
     echo "请先从菜单栏退出汉化助手，再重新构建。" >&2
     exit 1
 fi
+
+if [[ -f "$project_dir/scripts/build-runtime-assets.mjs" ]]; then
+    build_node=""
+    for candidate in "${ANTIGRAVITY_HELPER_NODE:-}" "$(command -v node 2>/dev/null || true)" "$HOME/.local/bin/node" /opt/homebrew/bin/node /usr/local/bin/node; do
+        if [[ -n "$candidate" && -x "$candidate" && -f "$candidate" ]]; then
+            build_node="$candidate"
+            break
+        fi
+    done
+    if [[ -z "$build_node" ]]; then
+        echo "未找到 node，无法构建运行时压缩资源（scripts/build-runtime-assets.mjs）。" >&2
+        exit 1
+    fi
+    "$build_node" "$project_dir/scripts/build-runtime-assets.mjs"
+fi
+
 mkdir -p "$app_dir/Contents/MacOS" "$app_dir/Contents/Resources"
 icon_work_dir=$(/usr/bin/mktemp -d)
 trap '/bin/rm -rf "$icon_work_dir"' EXIT
