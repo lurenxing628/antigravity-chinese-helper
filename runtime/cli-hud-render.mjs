@@ -27,7 +27,10 @@ const magenta = paint('1;95'), cyan = paint('1;96'), orange = paint('1;38;5;208'
 const sky = paint('1;38;5;117'), softBlue = paint('1;38;5;111');
 const EFFORT_COLORS = {low:'92',medium:'96',high:'93',xhigh:'38;5;208',max:'91'};
 const SGR = /\x1b\[[0-9;]*m/g;
-const graphemes = new Intl.Segmenter(undefined, {granularity:'grapheme'});
+const WIDTH_CACHE_LIMIT = 256;
+const widthCache = new Map();
+let graphemes;
+const getGraphemes = () => (graphemes ??= new Intl.Segmenter(undefined, {granularity:'grapheme'}));
 const numeric = value => typeof value === 'number' && Number.isFinite(value) && value >= 0;
 // Dynamic names belong to one terminal line and cannot inject cursor controls.
 const name = value => typeof value === 'string' ? value.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g,'').replace(/[\x00-\x1f\x7f-\x9f]/g,' ').trim() : '';
@@ -43,17 +46,59 @@ const clusterWidth = text => {
   return wide(character.codePointAt(0)) ? 2 : 1;
 };
 
-/** Terminal columns, including CJK, combining marks and joined emoji. */
-export const cliHudWidth = text => [...graphemes.segment(text.replace(SGR,''))]
-  .reduce((sum, item) => sum + clusterWidth(item.segment),0);
+// Fast path for strings containing only SGR escapes, printable ASCII, HUD box/punctuation
+// symbols, and BMP CJK Unified Ideographs / Fullwidth forms without regex or Intl.Segmenter.
+function fastWidth(text) {
+  let width = 0;
+  const len = text.length;
+  for (let i = 0; i < len; i++) {
+    const c = text.charCodeAt(i);
+    if (c >= 0x20 && c <= 0x7e) { width += 1; continue; }
+    if (c === 0x1b) {
+      if (i + 1 >= len || text.charCodeAt(i + 1) !== 0x5b) return -1;
+      let j = i + 2;
+      while (j < len) {
+        const ch = text.charCodeAt(j);
+        if ((ch >= 0x30 && ch <= 0x39) || ch === 0x3b) { j++; continue; }
+        if (ch === 0x6d) break;
+        return -1;
+      }
+      if (j >= len) return -1;
+      i = j;
+      continue;
+    }
+    if ((c >= 0x4e00 && c <= 0x9fff) || (c >= 0xff01 && c <= 0xff60)) { width += 2; continue; }
+    if ((c >= 0x2500 && c <= 0x259f) || c === 0x09 || c === 0x2014 || c === 0x2026 || c === 0x21bb) { width += 1; continue; }
+    return -1;
+  }
+  return width;
+}
 
-function clip(text, columns) {
-  if (cliHudWidth(text) <= columns) return text;
+/** Terminal columns, including CJK, combining marks and joined emoji. */
+export function cliHudWidth(text) {
+  if (!text) return 0;
+  const cached = widthCache.get(text);
+  if (cached !== undefined) return cached;
+  let width = fastWidth(text);
+  if (width < 0) {
+    width = 0;
+    for (const item of getGraphemes().segment(text.replace(SGR,''))) {
+      width += clusterWidth(item.segment);
+    }
+  }
+  if (widthCache.size >= WIDTH_CACHE_LIMIT) widthCache.clear();
+  widthCache.set(text, width);
+  return width;
+}
+
+function clip(text, columns, knownWidth = cliHudWidth(text)) {
+  if (knownWidth <= columns) return text;
   if (columns <= 0) return '';
   let result = '', used = 0;
+  const segmenter = getGraphemes();
   for (const token of text.split(/(\x1b\[[0-9;]*m)/)) {
     if (token.startsWith('\x1b[')) { result += token; continue; }
-    for (const {segment} of graphemes.segment(token)) {
+    for (const {segment} of segmenter.segment(token)) {
       const cells = clusterWidth(segment);
       if (used + cells > columns - 1) return `${result}…\x1b[0m`;
       result += segment; used += cells;
@@ -65,7 +110,7 @@ function clip(text, columns) {
 // Elide raw names before coloring so neither a grapheme nor an SGR is split.
 function middleName(text,columns) {
   if (cliHudWidth(text) <= columns) return text;
-  const clusters = Array.from(graphemes.segment(text),item => item.segment);
+  const clusters = Array.from(getGraphemes().segment(text),item => item.segment);
   const leftBudget = Math.floor((columns - 1) / 2);
   let left = '', right = '', used = 0;
   for (const cluster of clusters) {
@@ -113,7 +158,9 @@ const gapWidth = (parts,gap) => parts.reduce((sum,part) => sum + cliHudWidth(par
 const figure = (value,color,format = String) => numeric(value) ? color(format(value)) : label('—');
 
 function fit(text,columns) {
-  const clipped = clip(text,columns);
+  const width = cliHudWidth(text);
+  if (width <= columns) return text + ' '.repeat(columns - width);
+  const clipped = clip(text,columns,width);
   return clipped + ' '.repeat(Math.max(0,columns - cliHudWidth(clipped)));
 }
 
@@ -123,26 +170,40 @@ function modelName(value,effort) {
 }
 
 // Each matched pair of fields takes the width of its wider row.
-function partWidths(rows) {
-  const count = rows[0].length;
-  return rows.every(parts => parts.length === count)
-    ? Array.from({length:count},(_,index) => Math.max(...rows.map(parts => cliHudWidth(parts[index]))))
-    : null;
-}
-
 function measureColumn(rows,gap) {
-  const widths = partWidths(rows);
-  return widths ? widths.reduce((sum,width) => sum + width,0) + gap * (widths.length - 1)
-    : Math.max(...rows.map(parts => gapWidth(parts,gap)));
+  const rowWidths = rows.map(parts => parts.map(cliHudWidth));
+  const count = rows[0].length;
+  if (rows.every(parts => parts.length === count)) {
+    let total = gap * (count - 1);
+    for (let index = 0; index < count; index++) {
+      let maxWidth = 0;
+      for (const widths of rowWidths) if (widths[index] > maxWidth) maxWidth = widths[index];
+      total += maxWidth;
+    }
+    return total;
+  }
+  let maxRow = 0;
+  for (const widths of rowWidths) {
+    let sum = Math.max(0,widths.length - 1) * gap;
+    for (const width of widths) sum += width;
+    if (sum > maxRow) maxRow = sum;
+  }
+  return maxRow;
 }
 
 function layoutColumn(rows,columns,align = 'left') {
-  const widths = partWidths(rows);
-  return rows.map(parts => {
-    const natural = widths ? widths.reduce((sum,width) => sum + width,0) : parts.reduce((sum,part) => sum + cliHudWidth(part),0);
+  const rowWidths = rows.map(parts => parts.map(cliHudWidth));
+  const count = rows[0].length;
+  const widths = rows.every(parts => parts.length === count)
+    ? Array.from({length:count},(_,index) => Math.max(...rowWidths.map(w => w[index])))
+    : null;
+  const alignedNatural = widths ? widths.reduce((sum,width) => sum + width,0) : 0;
+  return rows.map((parts,rowIndex) => {
+    const cellWidths = rowWidths[rowIndex];
+    const natural = widths ? alignedNatural : cellWidths.reduce((sum,width) => sum + width,0);
     const between = parts.length - 1, room = Math.max(0,columns - natural);
     const line = parts.map((part,index) => {
-      const padding = ' '.repeat(widths ? widths[index] - cliHudWidth(part) : 0);
+      const padding = ' '.repeat(widths ? widths[index] - cellWidths[index] : 0);
       // Anchored labels stay at the left edge. Other fields align as a whole.
       const fitted = part.includes(FLEX) ? part.replace(FLEX,' ' + padding)
         : align === 'right' ? padding + part : part + padding;
@@ -251,42 +312,57 @@ export function renderCliHud(snapshot = {},{columns = process.stdout.columns || 
   const quotaRows = compact => [quotaParts('5h',s.quota?.fiveHour,now,compact),quotaParts('周',s.quota?.weekly,now,compact)];
   const quota = quotaRows(false);
   const edits = editParts(s);
-  const changes = Array.from({length:5},(_,level) => {
+  const changesCache = new Array(5);
+  const getChange = level => (changesCache[level] ??= (() => {
     const rows = [edits,workParts(s,sub,level)];
     return {rows,width:measureColumn(rows,level ? 1 : 2)};
-  });
-  const speeds = Array.from({length:6},(_,level) => {
+  })());
+  const speedsCache = new Array(6);
+  const getSpeed = level => (speedsCache[level] ??= (() => {
     const parts = speedParts(s,sub,level);
-    return {parts,width:gapWidth(parts,level ? 1 : 4)};
-  });
+    return {parts,width:gapWidth(parts,level ? 1 : 4),compactWidth:gapWidth(parts,1)};
+  })());
   const context = contextMeter(s.context);
   const contextMinimum = context.labelWidth + 1;
   const projectLabelWidth = cliHudWidth('项目 ');
   const preferred = {
     model:measureColumn(modelRows(model),0),
-    context:Math.max(context.hasBar ? context.labelWidth + 2 + 20 : contextMinimum,speeds[0].width),
-    changes:changes[0].width,
+    context:Math.max(context.hasBar ? context.labelWidth + 2 + 20 : contextMinimum,getSpeed(0).width),
+    changes:getChange(0).width,
     project:projectLabelWidth + Math.max(cliHudWidth(project),cliHudWidth(branch)),
     quota:measureColumn(quota,2),
   };
   const separator = light(' 丨 '), separatorWidth = cliHudWidth(separator);
   const keys = Object.keys(preferred);
-  let widths;
+  let widths, minChangeWidth, minSpeedWidth;
   // Rebudget after hiding a group: the remaining groups can reclaim its space.
   for (const optional of ['project','changes','model',null]) {
     widths = {...preferred};
     let excess = keys.reduce((sum,key) => sum + widths[key],(keys.length - 1) * separatorWidth) - limit;
     const shrink = (key,minimum) => {
       if (excess <= 0 || !keys.includes(key)) return;
-      const take = Math.min(excess,Math.max(0,widths[key] - minimum));
+      const floor = typeof minimum === 'function' ? minimum() : minimum;
+      const take = Math.min(excess,Math.max(0,widths[key] - floor));
       widths[key] -= take;
       excess -= take;
     };
-    shrink('context',Math.max(contextMinimum,gapWidth(speeds[0].parts,1)));
+    shrink('context',() => Math.max(contextMinimum,getSpeed(0).compactWidth));
     shrink('project',projectLabelWidth + 5);
-    shrink('model',Math.max(cliHudWidth(latency),modeWidth + 5));
-    shrink('changes',Math.min(...changes.map(form => form.width)));
-    shrink('context',Math.max(contextMinimum,Math.min(...speeds.map(form => form.width))));
+    shrink('model',() => Math.max(cliHudWidth(latency),modeWidth + 5));
+    shrink('changes',() => {
+      if (minChangeWidth === undefined) {
+        minChangeWidth = getChange(0).width;
+        for (let level = 1; level < 5; level++) minChangeWidth = Math.min(minChangeWidth,getChange(level).width);
+      }
+      return minChangeWidth;
+    });
+    shrink('context',() => {
+      if (minSpeedWidth === undefined) {
+        minSpeedWidth = getSpeed(0).width;
+        for (let level = 1; level < 6; level++) minSpeedWidth = Math.min(minSpeedWidth,getSpeed(level).width);
+      }
+      return Math.max(contextMinimum,minSpeedWidth);
+    });
     if (excess <= 0 || !optional) break;
     keys.splice(keys.indexOf(optional),1);
   }
@@ -304,10 +380,23 @@ export function renderCliHud(snapshot = {},{columns = process.stdout.columns || 
     const width = widths[key];
     if (key === 'model') return layoutColumn(modelRows(middleName(model,width - modeWidth)),width);
     if (key === 'project') return layoutColumn(projectRows(width - projectLabelWidth),width);
-    if (key === 'changes') return layoutColumn(changes.find(form => form.width <= width).rows,width,'right');
+    if (key === 'changes') {
+      let chosen = null;
+      for (let level = 0; level < 5; level++) {
+        const form = getChange(level);
+        if (form.width <= width) { chosen = form; break; }
+      }
+      chosen ??= getChange(4);
+      return layoutColumn(chosen.rows,width,'right');
+    }
     if (key === 'context') {
-      const form = speeds.find(({parts}) => gapWidth(parts,1) <= width) ?? speeds.at(-1);
-      return layoutColumn([[contextPart(context,width)],form.parts],width);
+      let chosen = null;
+      for (let level = 0; level < 6; level++) {
+        const form = getSpeed(level);
+        if (form.compactWidth <= width) { chosen = form; break; }
+      }
+      chosen ??= getSpeed(5);
+      return layoutColumn([[contextPart(context,width)],chosen.parts],width);
     }
     return layoutColumn(quotaDisplay,width);
   });

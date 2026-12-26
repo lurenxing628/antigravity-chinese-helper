@@ -1,9 +1,8 @@
 #!/usr/bin/env node
-import { readFile, stat } from 'node:fs/promises';
+import { readFileSync, realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { renderCliHud } from './cli-hud-render.mjs';
 
 const scriptPath = fileURLToPath(import.meta.url);
 const number = value => typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null;
@@ -34,7 +33,7 @@ export async function withCliHud(args, { valueFlags = new Set(), ...options } = 
   for (const value of settingsValues) {
     let parsed;
     try {
-      const text = value.trim().startsWith('{') ? value : await readFile(value.startsWith('~/') ? join(homedir(),value.slice(2)) : resolve(value),'utf8');
+      const text = value.trim().startsWith('{') ? value : readFileSync(value.startsWith('~/') ? join(homedir(),value.slice(2)) : resolve(value),'utf8');
       parsed = JSON.parse(text);
       if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error();
     } catch { throw new Error('无法读取 --settings：请提供 JSON 对象或有效的设置文件'); }
@@ -55,7 +54,7 @@ function quotaBucket(bucket, now) {
 }
 
 /** Adapt the native JSON; cumulative input is never used as context size. */
-export function cliHudSnapshot(data = {}, metrics = {}, { now = Date.now() } = {}) {
+export function cliHudSnapshot(data = {}, metrics = {}, { now = Date.now(), cwd: fallbackCwd } = {}) {
   const context = data.context_window ?? {}, usage = context.current_usage;
   const rawWindow = number(context.context_window_size), window = rawWindow > 0 ? rawWindow : null;
   const usageParts = usage && ['input_tokens','cache_creation_input_tokens','cache_read_input_tokens'].map(key => number(usage[key]));
@@ -65,7 +64,7 @@ export function cliHudSnapshot(data = {}, metrics = {}, { now = Date.now() } = {
   // to the call before compaction. Its estimate lasts until a new usage arrives.
   const used = isEstimate ? number(saved.used) : number(saved?.used) ?? nativeInput;
   const model = data.model ?? {}, workspace = data.workspace ?? {};
-  const cwd = workspace.current_dir || data.cwd || process.cwd();
+  const cwd = workspace.current_dir || data.cwd || fallbackCwd || process.cwd();
   const family = /gemini|orchestrator/i.test(`${model.id ?? ''} ${model.display_name ?? ''}`) ? 'gemini' : '3p';
   const fiveHour = quotaBucket(data.quota?.[`${family}-5h`],now);
   const weekly = quotaBucket(data.quota?.[`${family}-weekly`],now);
@@ -89,45 +88,96 @@ export function cliHudDatabasePath(data, home = homedir()) {
     ? join(home,'.gemini','antigravity-cli','conversations',`${id}.db`) : null;
 }
 
-async function gitBranch(cwd) {
+function gitBranch(cwd) {
   for (let folder = resolve(cwd); ; folder = dirname(folder)) {
     const dotGit = join(folder,'.git');
     try {
-      const info = await stat(dotGit);
-      let gitDir = dotGit;
-      if (info.isFile()) {
-        const pointer = /^gitdir:\s*(.+)$/m.exec(await readFile(dotGit,'utf8'));
-        if (!pointer) return null;
-        gitDir = resolve(folder,pointer[1].trim());
+      const info = statSync(dotGit,{throwIfNoEntry:false});
+      if (info) {
+        let gitDir = dotGit;
+        if (info.isFile()) {
+          const pointer = /^gitdir:\s*(.+)$/m.exec(readFileSync(dotGit,'utf8'));
+          if (!pointer) return null;
+          gitDir = resolve(folder,pointer[1].trim());
+        }
+        const head = readFileSync(join(gitDir,'HEAD'),'utf8').trim();
+        return /^ref: refs\/heads\/(.+)$/.exec(head)?.[1] ?? head.slice(0,7);
       }
-      const head = (await readFile(join(gitDir,'HEAD'),'utf8')).trim();
-      return /^ref: refs\/heads\/(.+)$/.exec(head)?.[1] ?? head.slice(0,7);
-    } catch (error) { if (error.code !== 'ENOENT') return null; }
+    } catch { return null; }
     if (dirname(folder) === folder) return null;
   }
 }
 
-export async function runCliHud(input) {
-  const data = JSON.parse(input);
-  const cacheDir = join(homedir(),'Library','Application Support','AntigravityChineseHelper','cli','hud-cache');
-  let metrics = {};
-  const databasePath = cliHudDatabasePath(data);
-  if (databasePath) {
-    try {
-      const { collectCliHudMetrics } = await import('./cli-hud-metrics.mjs');
-      metrics = await collectCliHudMetrics({databasePath,cacheDir,
-        isActive:/^(working|tool_use|reviewing)$/.test(data.agent_state),
-        runId:process.env.ANTIGRAVITY_HELPER_CLI_HUD_RUN});
-    } catch { /* A new conversation may not have a database yet. Native data still renders. */ }
-  }
-  const snapshot = cliHudSnapshot(data,metrics);
-  snapshot.branch ??= await gitBranch(data.workspace?.current_dir || data.cwd || process.cwd());
-  return renderCliHud(snapshot,{columns:number(data.terminal_width) ?? process.stdout.columns ?? 80});
+let renderCliHudFn = null;
+let collectCliHudMetricsFn = null;
+
+export async function preloadCliHudModules() {
+  const [renderMod, metricsMod] = await Promise.all([
+    renderCliHudFn ? null : import('./cli-hud-render.mjs'),
+    collectCliHudMetricsFn ? null : import('./cli-hud-metrics.mjs'),
+  ]);
+  if (renderMod) renderCliHudFn = renderMod.renderCliHud;
+  if (metricsMod) collectCliHudMetricsFn = metricsMod.collectCliHudMetrics;
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === scriptPath) {
+export async function runCliHud(input, options = {}) {
+  const data = JSON.parse(input);
+  const home = options.home || homedir();
+  const resolvedStateDir = options.stateDir || process.env.ANTIGRAVITY_HELPER_CLI_STATE_DIR ||
+    join(home,'Library','Application Support','AntigravityChineseHelper','cli');
+  const cacheDir = options.cacheDir || join(resolvedStateDir,'hud-cache');
+  const databasePath = cliHudDatabasePath(data,home);
+  const runId = Object.hasOwn(options,'runId') ? options.runId : process.env.ANTIGRAVITY_HELPER_CLI_HUD_RUN;
+  const cwd = options.cwd || process.cwd();
+  const renderPromise = renderCliHudFn
+    ? null
+    : import('./cli-hud-render.mjs').then(mod => (renderCliHudFn = mod.renderCliHud));
+  const metricsPromise = databasePath
+    ? (collectCliHudMetricsFn
+        ? collectCliHudMetricsFn({
+            databasePath,cacheDir,
+            isActive:/^(working|tool_use|reviewing)$/.test(data.agent_state),
+            runId,
+          })
+        : import('./cli-hud-metrics.mjs').then(mod => {
+            collectCliHudMetricsFn = mod.collectCliHudMetrics;
+            return collectCliHudMetricsFn({
+              databasePath,cacheDir,
+              isActive:/^(working|tool_use|reviewing)$/.test(data.agent_state),
+              runId,
+            });
+          })
+      ).catch(() => ({}))
+    : null;
+  const branch = data.vcs?.branch || gitBranch(data.workspace?.current_dir || data.cwd || cwd);
+  const metrics = metricsPromise ? await metricsPromise : {};
+  const renderCliHud = renderCliHudFn ?? await renderPromise;
+  const snapshot = cliHudSnapshot(data,metrics,{cwd});
+  snapshot.branch ??= branch;
+  return renderCliHud(snapshot,{columns:number(data.terminal_width) ?? number(options.columns) ?? process.stdout.columns ?? 80});
+}
+
+async function readStdin() {
+  try {
+    return readFileSync(0,'utf8');
+  } catch (error) {
+    if (error?.code !== 'EAGAIN') throw error;
+  }
   let input = '';
   for await (const chunk of process.stdin) input += chunk;
+  return input;
+}
+
+function isMainScript(entry = process.argv[1]) {
+  if (!entry) return false;
+  const resolved = resolve(entry);
+  if (resolved === scriptPath) return true;
+  try { return realpathSync(resolved) === realpathSync(scriptPath); }
+  catch { return false; }
+}
+
+if (isMainScript()) {
+  const input = await readStdin();
   try { process.stdout.write(`${await runCliHud(input)}\n`); }
   catch (error) { console.error(`状态栏：${error.message}`); process.exitCode = 1; }
 }

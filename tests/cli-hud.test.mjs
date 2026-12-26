@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {renderCliHud,cliHudWidth} from '../runtime/cli-hud-render.mjs';
+import {cliHudSnapshot,runCliHud} from '../runtime/cli-hud.mjs';
 
 const plain = text => text.replace(/\x1b\[[0-9;]*m/g,'');
 const separatorColumns = line => [...plain(line).matchAll(/丨/g)].map(match => cliHudWidth(match.input.slice(0,match.index)));
@@ -145,4 +146,33 @@ test('model and latency rows share only their outer width',() => {
   assert.equal(bottom.trimEnd(),'首字 16.2s (7.9s)');
   assert.equal(cliHudWidth(top),18);
   assert.equal(cliHudWidth(bottom),18);
+});
+
+test('cliHudWidth fast path and cache match grapheme widths across ASCII, SGR, CJK and emoji',() => {
+  assert.equal(cliHudWidth(''),0);
+  assert.equal(cliHudWidth('abc 123'),7);
+  assert.equal(cliHudWidth('\x1b[22;1;92m上下文 447k\x1b[0m \x1b[38;5;208m┃567k\x1b[m'),17);
+  assert.equal(cliHudWidth('改动\t141 文件 丨 ↻ — … █░'),25);
+  assert.equal(cliHudWidth('（中文）'),8);
+  assert.equal(cliHudWidth('⚡fast'),6);
+  assert.equal(cliHudWidth('🇨🇳e\u0301👩‍💻'),5);
+  // Repeated measurements hit the width cache identically.
+  const styled = '\x1b[22;1;96m首字 1.2s\x1b[0m';
+  assert.equal(cliHudWidth(styled),9);
+  assert.equal(cliHudWidth(styled),9);
+});
+
+test('cliHudSnapshot and runCliHud forward options.cwd as fallback project directory',async () => {
+  const fallbackSnap = cliHudSnapshot({model:{display_name:'CwdModel'}},{},{cwd:'/tmp/custom-repo-name'});
+  assert.equal(fallbackSnap.project,'custom-repo-name');
+  assert.equal(cliHudSnapshot({workspace:{current_dir:'/tmp/ws-dir'}},{},{cwd:'/tmp/custom-repo-name'}).project,'ws-dir');
+  assert.equal(cliHudSnapshot({cwd:'/tmp/json-cwd'},{},{cwd:'/tmp/custom-repo-name'}).project,'json-cwd');
+
+  const rendered = plain(await runCliHud(JSON.stringify({
+    model:{display_name:'CwdModel'},
+    vcs:{branch:'feat/cwd'},
+    terminal_width:200,
+  }),{cwd:'/tmp/daemon-client-repo'}));
+  assert.match(rendered,/项目 daemon-client-repo/);
+  assert.match(rendered,/分支 feat\/cwd/);
 });

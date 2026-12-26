@@ -1,8 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { execFileSync, spawn } from 'node:child_process';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { cliHudSnapshot, withCliHud, cliHudDatabasePath } from '../runtime/cli-hud.mjs';
 
 test('native context and quota readings keep their distinct units and model groups', () => {
@@ -58,5 +59,45 @@ test('settings files merge in place without rewriting the supplied file', async 
     const args = await withCliHud(['--settings',file]);
     assert.deepEqual(JSON.parse(args[1]).permissions,{allow:['Read']});
     await assert.rejects(withCliHud(['--settings','{invalid}']),/无法读取 --settings/);
+  } finally { await rm(folder,{recursive:true,force:true}); }
+});
+
+test('cli-hud.mjs reads piped and chunked stdin and resolves worktree .git pointers', async () => {
+  const folder = await mkdtemp(join(tmpdir(),'agh-hud-cli-'));
+  const hudScript = resolve('runtime/cli-hud.mjs');
+  try {
+    const gitDir = join(folder,'actual-git');
+    const worktree = join(folder,'worktree','nested');
+    await mkdir(gitDir,{recursive:true});
+    await mkdir(worktree,{recursive:true});
+    await writeFile(join(gitDir,'HEAD'),'ref: refs/heads/feat/hud-fast\n');
+    await writeFile(join(folder,'worktree','.git'),`gitdir: ${gitDir}\n`);
+
+    const payload = JSON.stringify({
+      model:{display_name:'Gemini 4 Neon',effort:'high'},
+      workspace:{current_dir:worktree,project_dir:join(folder,'worktree')},
+      terminal_width:180,
+    });
+
+    // Synchronous piped execution
+    const syncOut = execFileSync(process.execPath,['--experimental-sqlite','--disable-warning=ExperimentalWarning',hudScript],
+      {input:payload,encoding:'utf8'});
+    assert.equal(syncOut.trimEnd().split('\n').length,2);
+    assert.match(syncOut,/feat\/hud-fast/);
+
+    // Chunked delayed async stdin delivery
+    const asyncOut = await new Promise((done,fail) => {
+      const child = spawn(process.execPath,['--experimental-sqlite','--disable-warning=ExperimentalWarning',hudScript],
+        {stdio:['pipe','pipe','pipe']});
+      let stdout = '', stderr = '';
+      child.stdout.on('data',chunk => { stdout += chunk; });
+      child.stderr.on('data',chunk => { stderr += chunk; });
+      child.on('error',fail);
+      child.on('close',code => code === 0 ? done(stdout) : fail(new Error(`exit ${code}: ${stderr}`)));
+      const mid = Math.floor(payload.length / 2);
+      child.stdin.write(payload.slice(0,mid));
+      setTimeout(() => child.stdin.end(payload.slice(mid)),15);
+    });
+    assert.equal(asyncOut,syncOut);
   } finally { await rm(folder,{recursive:true,force:true}); }
 });
